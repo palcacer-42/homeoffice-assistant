@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 from typing import Any
 
 from .afam import afam_cfg
@@ -93,8 +94,12 @@ HELP = [
 
 
 def _load(conf: dict[str, Any]) -> dict[str, Any]:
-    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            conf["ssh_host"], f"python3 - {shlex.quote(conf['work_dir'])}"]
+    local = Path(conf["work_dir"]).expanduser() / conf["db"]
+    if local.is_file():   # the office owns the data now: read it in-process
+        argv = [sys.executable, "-", str(local.parent)]
+    else:
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                conf["ssh_host"], f"python3 - {shlex.quote(conf['work_dir'])}"]
     cp = subprocess.run(argv, input=REMOTE_SCRIPT, capture_output=True, text=True,
                         timeout=int(conf["timeout_seconds"]))
     if cp.returncode != 0:

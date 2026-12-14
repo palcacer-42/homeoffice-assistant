@@ -173,7 +173,7 @@
   },
   "afam": {
     "ssh_host": "127.0.0.1",
-    "work_dir": "~/afam-work",
+    "work_dir": "/media/naranja/homeoffice/afam-work",
     "db": "titles.db",
     "rubric": "graduatoria_istituto",
     "timeout_seconds": 120

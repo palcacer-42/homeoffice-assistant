@@ -21,13 +21,14 @@ import os
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 DEFAULT_AFAM = {
-    # Tailnet address, not the `workstation` ssh alias: that alias maps to
-    # workstation.local (mDNS), which does not resolve from the Pi.
-    "ssh_host": "127.0.0.1",
-    "work_dir": "~/afam-work",
+    # Tailnet address, not the `pedrotron` ssh alias: that alias maps to
+    # Pedrotron.local (mDNS), which does not resolve from the Pi.
+    "ssh_host": "100.122.187.109",
+    "work_dir": "/media/naranja/homeoffice/afam-work",
     "db": "titles.db",
     "rubric": "graduatoria_istituto",
     "timeout_seconds": 120,
@@ -49,7 +50,16 @@ def afam_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sql(conf: dict[str, Any], sql: str) -> list[dict[str, Any]]:
-    """Run one read-only query on the Mac, returning rows (raises RuntimeError)."""
+    """Run one read-only query, locally when the work dir lives on this host."""
+    local = Path(conf["work_dir"]).expanduser() / conf["db"]
+    if local.is_file():
+        import sqlite3
+        conn = sqlite3.connect(f"file:{local}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in conn.execute(sql)]
+        finally:
+            conn.close()
     remote = (
         f"cd {shlex.quote(conf['work_dir'])} && "
         f"sqlite3 -json {shlex.quote(conf['db'])} {shlex.quote(sql)}"
@@ -100,7 +110,9 @@ def cmd_status(cfg: dict[str, Any], as_json: bool = False) -> int:
                          indent=2, ensure_ascii=False))
         return 0
 
-    print(f"AFAM titles · {conf['ssh_host']}:{conf['db']} · rubric {summary.get('rubric', '?')}")
+    local_db = Path(conf["work_dir"]).expanduser() / conf["db"]
+    where = str(local_db) if local_db.is_file() else conf['ssh_host'] + ':' + conf['db']
+    print(f"AFAM titles · {where} · rubric {summary.get('rubric', '?')}")
     print(f"  computed at {runs[0]['computed_at'] if runs else 'never'}\n")
     print(f"  PUNTEGGIO PROVATO   {total:6.2f} / {cap}")
     print(f"  potenziale (gap chiusi) {potential:6.2f} / {cap}\n")
@@ -156,6 +168,22 @@ def cmd_rows(cfg: dict[str, Any], cat: str = "all", limit: int = 15,
 
 def cmd_report(cfg: dict[str, Any], fetch: str = "") -> int:
     conf = afam_cfg(cfg)
+    local_path = Path(conf["work_dir"]).expanduser() / "report.md"
+    if local_path.is_file():          # the office owns the data: it is on this host
+        if not fetch:
+            print(str(local_path))
+            print(f"  leggi:  less {local_path}")
+            print(f"  copia:  ho afam report --fetch ~/afam-report.md")
+            return 0
+        dest = os.path.expanduser(fetch)
+        import shutil
+        try:
+            shutil.copyfile(local_path, dest)
+        except OSError as exc:
+            print(f"ho afam report: {exc}", file=sys.stderr)
+            return 1
+        print(f"copiato in {dest}")
+        return 0
     remote_path = f"{conf['work_dir']}/report.md"
     if not fetch:
         print(f"{conf['ssh_host']}:{remote_path}")
