@@ -1,0 +1,3 @@
+# Modern Textual TUI (classic curses TUI and CLI are stdlib-only)
+textual>=0.80
+rich>=13.0

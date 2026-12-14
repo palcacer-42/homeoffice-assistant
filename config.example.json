@@ -1,0 +1,201 @@
+{
+  "db_path": "./data/homeoffice.db",
+  "brain_shared_dir": "",
+  "output_subdir": "HOMEOFFICE",
+  "ai_gateway": {
+    "base_url": "http://127.0.0.1:4000",
+    "model": "homecloud-chat:latest",
+    "require_muscle": true,
+    "preferred_upstreams": [
+      "mac-omlx",
+      "ryzen-ollama",
+      "mac-ollama"
+    ],
+    "max_items_per_run": 25,
+    "ui_triage_batch": 10,
+    "timeout_seconds": 60
+  },
+  "telegram": {
+    "enabled": false,
+    "urgent_alerts": false,
+    "digest_alerts": false
+  },
+  "web": {
+    "host": "0.0.0.0",
+    "port": 4003
+  },
+  "agent": {
+    "pi_bin": "",
+    "editor": "",
+    "model": "",
+    "extra_args": [],
+    "work_dir": "brain_shared"
+  },
+  "profile": {
+    "owner": "Alex Example",
+    "academic_urgent_keywords": [
+      "afam023",
+      "coma/02",
+      "liuto",
+      "tiorba",
+      "arciliuto",
+      "chitarra barocca",
+      "basso continuo",
+      "musica antica",
+      "lute",
+      "theorbo",
+      "baroque guitar",
+      "early music"
+    ],
+    "academic_exclude_keywords": [
+      "choir",
+      "choral conducting",
+      "admin"
+    ],
+    "academic_puntual_keywords": [
+      "masterclass",
+      "workshop",
+      "seminar",
+      "summer school"
+    ],
+    "academic_watch_keywords": [
+      "chamber music",
+      "musicology",
+      "historically informed"
+    ],
+    "agency_keywords": [
+      "open call",
+      "call for",
+      "festival",
+      "residency",
+      "ensemble",
+      "concert series"
+    ],
+    "agency_roster": [
+      "Ensemble A — example roster entry (tier 1, festivals)",
+      "Soloist B — example roster entry (tier 1, recitals)",
+      "Trio C — example roster entry (tier 2, chamber)"
+    ]
+  },
+  "sources": {
+    "inpa": {
+      "enabled": true,
+      "queries": [
+        "AFAM023",
+        "coma/02",
+        "liuto",
+        "tiorba",
+        "chitarra barocca",
+        "musica antica",
+        "basso continuo"
+      ],
+      "page_size": 25
+    },
+    "rss_feeds": [
+      {
+        "name": "jobs_ac_uk_music",
+        "desk": "academic",
+        "url": "https://www.jobs.ac.uk/jobs/music?format=rss",
+        "enabled": false
+      },
+      {
+        "name": "early_music_america",
+        "desk": "agency",
+        "url": "https://www.earlymusicamerica.org/feed/",
+        "enabled": true
+      }
+    ],
+    "html_watchers": [
+      {
+        "name": "rema_news",
+        "desk": "agency",
+        "url": "https://www.rema-eemn.net/news",
+        "mode": "links",
+        "link_regex": "^/news/(?!\\?)[a-z0-9-]+/?$",
+        "enabled": true
+      },
+      {
+        "name": "miz_nachrichten",
+        "desk": "agency",
+        "project": "none",
+        "url": "https://www.miz.org/de/nachrichten",
+        "mode": "links",
+        "link_regex": "^/de/nachrichten/[a-z0-9-]+",
+        "enabled": true
+      },
+      {
+        "name": "rema_festivals_watch",
+        "desk": "agency",
+        "url": "https://www.rema-eemn.net/festivals",
+        "mode": "page_diff",
+        "enabled": true
+      },
+      {
+        "name": "afam_cineca_bandi",
+        "desk": "academic",
+        "url": "https://afam-anagrafiche.cineca.it/ricerca-bandi",
+        "mode": "page_diff",
+        "enabled": true
+      }
+    ],
+    "searxng": {
+      "enabled": false,
+      "base_url": "http://127.0.0.1:8888",
+      "queries": [
+        {
+          "desk": "academic",
+          "name": "searx_afam_liuto",
+          "q": "\"AFAM023\" OR \"COMA/02\" OR \"liuto\" bando conservatorio",
+          "time_range": "month"
+        },
+        {
+          "desk": "academic",
+          "name": "searx_prof_early_music",
+          "q": "(\"lute\" OR \"early music\" OR \"Alte Musik\") (\"professor\" OR \"Professur\" OR \"lecturer\") 2026 OR 2027",
+          "time_range": "month"
+        },
+        {
+          "desk": "agency",
+          "name": "searx_early_music_calls",
+          "q": "(\"early music\" OR \"Alte Musik\" OR \"baroque\") (\"open call\" OR \"call for applications\" OR \"Bewerbung\") festival 2027",
+          "time_range": "month"
+        }
+      ]
+    }
+  },
+  "rag": {
+    "ssh_host": "workstation",
+    "work_dir": "~/llm-rag",
+    "python": ".venv/bin/python3",
+    "db": "corpus-paperless.db",
+    "paperless_url": "http://workstation:8000",
+    "timeout_seconds": 120
+  },
+  "afam": {
+    "ssh_host": "127.0.0.1",
+    "work_dir": "~/afam-work",
+    "db": "titles.db",
+    "rubric": "graduatoria_istituto",
+    "timeout_seconds": 120
+  },
+  "chat": {
+    "model": "",
+    "tools": "read,write,edit,grep,find,ls",
+    "timeout_seconds": 240,
+    "history": 6,
+    "brain": "~/Antigravity_Brain/SHARED",
+    "pi_bin": "pi"
+  },
+  "mail": {
+    "enabled": true,
+    "days": 3,
+    "cap": 300,
+    "state_dir": "",
+    "waiting_tasks": false,
+    "keep_hours": 0
+  },
+  "contacts": {
+    "ssh_host": "127.0.0.1",
+    "remote_db": "~/Projects/homeoffice-assistant/data/contacts_15y/homeoffice_contacts_15y.sqlite"
+  }
+}

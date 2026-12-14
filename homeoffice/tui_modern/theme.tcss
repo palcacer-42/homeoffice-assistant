@@ -1,0 +1,780 @@
+/* Apple-grade Catppuccin Mocha + Ember Night stylesheet for HomeOffice */
+
+* {
+    scrollbar-color: #45475a;
+    scrollbar-color-hover: #5eead4;
+    scrollbar-color-active: #5eead4;
+    scrollbar-background: #181825;
+    scrollbar-background-hover: #181825;
+    scrollbar-background-active: #181825;
+    scrollbar-corner-color: #181825;
+    scrollbar-size: 1 1;
+}
+
+Screen {
+    background: #11111b;
+    color: #cdd6f4;
+    layers: base overlay;
+}
+
+/* Top bar */
+#topbar {
+    height: 1;
+    background: #181825;
+    color: #cdd6f4;
+    padding: 0 1;
+    layout: horizontal;
+    overflow: hidden;
+}
+
+#top-title {
+    width: auto;
+    color: #5eead4;
+    text-style: bold;
+    padding-right: 1;
+}
+
+#compact-tabs {
+    width: auto;
+    height: 1;
+    layout: horizontal;
+    display: none;
+    padding-right: 1;
+}
+
+#compact-tabs.visible {
+    display: block;
+}
+
+.compact-pill {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    margin-right: 0;
+    background: #1e1e2e;
+    color: #a6adc8;
+}
+
+.compact-pill:hover {
+    background: #313244;
+    color: #cdd6f4;
+}
+
+.compact-pill.active {
+    background: #5eead4;
+    color: #11111b;
+    text-style: bold;
+}
+
+#top-scope {
+    width: auto;
+    padding: 0 1;
+    margin-right: 1;
+    background: #252638;
+    color: #cdd6f4;
+    text-style: bold;
+}
+
+#top-scope.scope-bteb {
+    background: #7c4a03;
+    color: #fde68a;
+}
+
+#top-scope.scope-aperto {
+    background: #4c1d95;
+    color: #ddd6fe;
+}
+
+#top-meta {
+    width: 1fr;
+    color: #9399b2;
+    overflow: hidden;
+}
+
+#top-muscle {
+    width: auto;
+    padding: 0 1;
+    text-style: bold;
+}
+
+#top-muscle.online {
+    color: #a6e3a1;
+}
+
+#top-muscle.offline {
+    color: #fab387;
+}
+
+/* Inline search bar (toggled with /) */
+#search-bar {
+    height: 3;
+    background: #181825;
+    padding: 0 1;
+    display: none;
+    layout: horizontal;
+}
+
+#search-bar.visible {
+    display: block;
+}
+
+#search-input {
+    width: 1fr;
+    border: round #5eead4;
+    background: #1e1e2e;
+    color: #cdd6f4;
+}
+
+/* Tiled TUIOS workspace */
+#workspace {
+    height: 1fr;
+    layout: horizontal;
+    padding: 0 1;
+}
+
+#workspace.stacked {
+    layout: vertical;
+}
+
+.tuios-win {
+    background: #181825;
+    border: round #313244;
+    border-title-align: left;
+    border-title-color: #bac2de;
+    border-title-background: #252638;
+    border-subtitle-align: right;
+    border-subtitle-color: #6c7086;
+    padding: 0 1;
+}
+
+.tuios-win.focused-win {
+    border: round #5eead4;
+    border-title-color: #11111b;
+    border-title-background: #5eead4;
+    border-title-style: bold;
+    border-subtitle-color: #5eead4;
+}
+
+.hidden-win {
+    display: none;
+}
+
+/* Window 0: Sidebar Rail */
+#win-rail {
+    width: 24;
+    min-width: 24;
+    margin: 0 1 0 0;
+    padding: 0 1;
+    overflow-x: hidden;
+    scrollbar-size: 0 1;
+}
+
+.rail-hdr-top {
+    height: 1;
+    color: #6c7086;
+    text-style: bold;
+    padding: 0 1;
+}
+
+.rail-hdr {
+    height: 1;
+    color: #6c7086;
+    text-style: bold;
+    margin-top: 1;
+    padding: 0 1;
+}
+
+.rail-btn {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    background: #181825;
+    color: #bac2de;
+}
+
+.rail-btn:hover {
+    background: #252638;
+    color: #f5f7ff;
+}
+
+.rail-btn.active {
+    background: #5eead4;
+    color: #11111b;
+    text-style: bold;
+}
+
+.rail-btn.bteb-pill {
+    color: #f9e2af;
+}
+
+.rail-btn.bteb-pill.active {
+    background: #f9e2af;
+    color: #11111b;
+}
+
+.rail-btn.aperto-pill {
+    color: #cba6f7;
+}
+
+.rail-btn.aperto-pill.active {
+    background: #cba6f7;
+    color: #11111b;
+}
+
+.rail-tool {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    background: #181825;
+    color: #a6adc8;
+}
+
+.rail-tool:hover {
+    background: #252638;
+    color: #5eead4;
+}
+
+/* Window 1: List */
+#win-list {
+    width: 40%;
+    min-width: 28;
+    margin: 0 1 0 0;
+}
+
+#workspace.stacked #win-list {
+    width: 1fr;
+    height: 45%;
+    margin: 0 0 1 0;
+}
+
+/* Right Column: Window 2 (Detail) + optional bottom Drawer (Pulso) */
+#right-col {
+    width: 1fr;
+    height: 1fr;
+    layout: vertical;
+}
+
+#workspace.stacked #right-col {
+    width: 1fr;
+    height: 55%;
+}
+
+#win-detail {
+    width: 1fr;
+    height: 1fr;
+    margin: 0;
+}
+
+#win-quick, #win-pi {
+    width: 1fr;
+    height: 36%;
+    min-height: 8;
+    margin: 1 0 0 0;
+}
+
+/* Zoom state */
+#workspace.zoomed #win-rail {
+    display: none;
+}
+
+#workspace.zoomed .zoom-hidden {
+    display: none;
+}
+
+#workspace.zoomed #win-list {
+    width: 1fr;
+    height: 1fr;
+    margin: 0;
+}
+
+#workspace.zoomed #right-col {
+    width: 1fr;
+    height: 1fr;
+}
+
+#workspace.zoomed #win-detail {
+    height: 1fr;
+}
+
+#workspace.zoomed #win-quick, #workspace.zoomed #win-pi {
+    height: 1fr;
+    margin: 0;
+}
+
+/* List DataTable */
+#main-table {
+    height: 1fr;
+    background: #181825;
+    overflow-x: hidden;
+    scrollbar-size: 1 0;
+}
+
+#main-table > .datatable--header {
+    background: #1e1e2e;
+    color: #94e2d5;
+    text-style: bold;
+}
+
+#main-table > .datatable--cursor {
+    background: #2a2d40;
+    color: #f5f7ff;
+    text-style: bold;
+}
+
+#empty-hint {
+    height: auto;
+    padding: 1 2;
+    color: #9399b2;
+    display: none;
+}
+
+#empty-hint.visible {
+    display: block;
+}
+
+/* Detail panel: 1-line uniform segmented action strip + Markdown */
+#action-strip {
+    height: 1;
+    layout: horizontal;
+    background: #181825;
+    margin: 0 0 1 0;
+    overflow: hidden;
+}
+
+.act-chip {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    margin-right: 1;
+    background: #252638;
+    color: #cdd6f4;
+}
+
+.act-chip:hover {
+    background: #313244;
+    color: #5eead4;
+}
+
+.act-chip.primary {
+    background: #0f766e;
+    color: #f0fdfa;
+    text-style: bold;
+}
+
+.act-chip.primary:hover {
+    background: #14b8a6;
+    color: #11111b;
+}
+
+.act-chip.hidden-chip {
+    display: none;
+}
+
+#detail-scroll {
+    height: 1fr;
+    scrollbar-size: 1 0;
+}
+
+/* Apple-grade Markdown typography */
+#detail-md, #quick-md, #nl-md, #doctor-md, #contacts-md {
+    background: #181825;
+    color: #cdd6f4;
+    padding: 0;
+}
+
+#nl-md, #doctor-md, #contacts-md {
+    background: #1e1e2e;
+}
+
+MarkdownH1, MarkdownH2, MarkdownH3 {
+    width: 1fr;
+    text-wrap: wrap;
+    text-overflow: fold;
+    color: #f5f7ff;
+    background: transparent;
+    border: none;
+    text-style: bold;
+    margin: 0 0 1 0;
+    padding: 0;
+}
+
+MarkdownH4 {
+    width: 1fr;
+    text-wrap: wrap;
+    text-overflow: fold;
+    color: #5eead4;
+    background: transparent;
+    border: none;
+    text-style: bold;
+    margin: 1 0 0 0;
+    padding: 0;
+}
+
+MarkdownParagraph {
+    margin: 0 0 1 0;
+    color: #cdd6f4;
+}
+
+MarkdownBulletList {
+    margin: 0 0 1 0;
+    color: #bac2de;
+}
+
+MarkdownBlockQuote {
+    border-left: thick #5eead4;
+    background: #1e1e2e;
+    padding: 0 1;
+    margin: 0 0 1 0;
+}
+
+/* Quick bottom drawer */
+#quick-scroll {
+    height: 1fr;
+    scrollbar-size: 1 0;
+}
+
+/* Status line (quiet, never duplicates dock keys) */
+#status-line {
+    height: 1;
+    background: #11111b;
+    color: #94e2d5;
+    padding: 0 2;
+    overflow: hidden;
+}
+
+/* Bottom TUIOS Dock */
+#dock {
+    height: 1;
+    background: #181825;
+    layout: horizontal;
+    padding: 0 1;
+    overflow: hidden;
+}
+
+#dock-mode {
+    width: auto;
+    background: #5eead4;
+    color: #11111b;
+    text-style: bold;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+#dock-active {
+    width: auto;
+    background: #252638;
+    color: #f5f7ff;
+    text-style: bold;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+#dock-keys {
+    width: 1fr;
+    color: #6c7086;
+    overflow: hidden;
+}
+
+#dock-cmd {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    margin-right: 1;
+    background: #252638;
+    color: #5eead4;
+    text-style: bold;
+}
+
+#dock-cmd:hover {
+    background: #313244;
+    color: #ffffff;
+}
+
+#dock-clock {
+    width: auto;
+    padding: 0 1;
+    color: #9399b2;
+}
+
+/* Spotlight / Raycast-style Command Palette */
+CommandPalette {
+    background: rgba(17, 17, 27, 0.80);
+}
+
+CommandPalette > Vertical {
+    margin-top: 2;
+    max-width: 88;
+}
+
+CommandPalette #--input {
+    background: #181825;
+    border: round #5eead4;
+    padding: 0 1;
+    height: auto;
+}
+
+CommandPalette #--input.--list-visible {
+    border: round #5eead4;
+    border-bottom: solid #313244;
+}
+
+CommandPalette #--input Input {
+    background: #181825;
+    color: #f5f7ff;
+    border: none;
+    height: 1;
+    padding: 0 1;
+}
+
+CommandPalette #--results {
+    background: #1e1e2e;
+    border: round #5eead4;
+    border-top: none;
+    padding: 0 1;
+}
+
+CommandPalette OptionList {
+    background: #1e1e2e;
+    color: #cdd6f4;
+    border: none;
+}
+
+CommandPalette OptionList > .option-list--option-highlighted {
+    background: #2a2d40;
+    color: #5eead4;
+    text-style: bold;
+}
+
+CommandPalette .command-palette--highlight {
+    color: #5eead4;
+    text-style: bold;
+}
+
+CommandPalette .command-palette--help-text {
+    color: #6c7086;
+}
+
+/* Floating Modal Windows (TUIOS popup style) */
+ModalScreen {
+    align: center middle;
+    background: rgba(17, 17, 27, 0.75);
+}
+
+.modal-win {
+    width: 82%;
+    max-width: 112;
+    height: 82%;
+    max-height: 44;
+    background: #1e1e2e;
+    border: round #5eead4;
+    border-title-align: left;
+    border-title-background: #5eead4;
+    border-title-color: #11111b;
+    border-title-style: bold;
+    border-subtitle-align: right;
+    border-subtitle-color: #94e2d5;
+    padding: 1 2;
+}
+
+.modal-win.compact {
+    width: 68;
+    max-width: 90%;
+    height: auto;
+    max-height: 28;
+}
+
+.modal-scroll {
+    height: 1fr;
+    scrollbar-size: 1 1;
+}
+
+.modal-footer {
+    height: 2;
+    layout: horizontal;
+    padding-top: 1;
+}
+
+ModalScreen Button {
+    border: none;
+    height: 1;
+    min-width: 10;
+    padding: 0 2;
+    margin-right: 1;
+    background: #252638;
+    color: #cdd6f4;
+    text-style: bold;
+}
+
+ModalScreen Button:hover {
+    background: #313244;
+    color: #ffffff;
+}
+
+ModalScreen Button:focus {
+    background: #313244;
+    color: #5eead4;
+}
+
+ModalScreen Button.-primary {
+    background: #0f766e;
+    color: #f0fdfa;
+}
+
+ModalScreen Button.-primary:hover {
+    background: #14b8a6;
+    color: #11111b;
+}
+
+ModalScreen Button.-primary:focus {
+    background: #5eead4;
+    color: #11111b;
+}
+
+ModalScreen Input {
+    background: #181825;
+    color: #f5f7ff;
+    border: solid #313244;
+    height: 3;
+    padding: 0 1;
+}
+
+ModalScreen Input:focus {
+    border: solid #5eead4;
+}
+
+ModalScreen SelectCurrent {
+    background: #181825;
+    color: #f5f7ff;
+    border: solid #313244;
+    padding: 0 1;
+}
+
+ModalScreen Select:focus > SelectCurrent {
+    border: solid #5eead4;
+}
+
+ModalScreen SelectOverlay {
+    background: #1e1e2e;
+    border: round #5eead4;
+    color: #cdd6f4;
+}
+
+.field-label {
+    margin-top: 1;
+    color: #94e2d5;
+    text-style: bold;
+}
+
+#chat-log {
+    height: 1fr;
+    border: round #313244;
+    background: #181825;
+    padding: 1;
+    margin-bottom: 1;
+}
+
+#chat-row {
+    height: 3;
+    layout: horizontal;
+}
+
+#chat-input {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#doc-search-row {
+    height: 3;
+    layout: horizontal;
+    margin-bottom: 1;
+}
+
+#doc-query {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#doc-table {
+    height: 1fr;
+}
+
+.classify-grid {
+    layout: horizontal;
+    height: auto;
+    margin: 1 0;
+}
+
+.classify-grid Button {
+    margin-right: 1;
+}
+
+
+/* Internal pi console (modal + docked panel) */
+#pi-win.zoomed {
+    width: 98%;
+    max-width: 100%;
+    height: 96%;
+    max-height: 100%;
+}
+
+#pi-sub {
+    color: #94e2d5;
+    margin-bottom: 1;
+}
+
+#pi-log {
+    height: 1fr;
+    border: round #313244;
+    background: #181825;
+    padding: 0 1;
+    margin-bottom: 0;
+}
+
+#pi-row {
+    height: 3;
+    layout: horizontal;
+    margin-top: 0;
+}
+
+#pi-input {
+    width: 1fr;
+    margin-right: 1;
+    height: 3;
+}
+
+#pi-foot {
+    height: 1;
+    layout: horizontal;
+}
+
+#pi-status {
+    width: 1fr;
+    color: #94e2d5;
+    overflow: hidden;
+}
+
+#win-pi Button {
+    border: none;
+    height: 3;
+    min-width: 8;
+    padding: 0 1;
+    margin-right: 1;
+    background: #252638;
+    color: #cdd6f4;
+    text-style: bold;
+}
+
+#win-pi Button:hover, #win-pi Button:focus {
+    background: #313244;
+    color: #5eead4;
+}
+
+#win-pi Button.-primary {
+    background: #0f766e;
+    color: #f0fdfa;
+}
+
+#win-pi Button.-primary:hover, #win-pi Button.-primary:focus {
+    background: #5eead4;
+    color: #11111b;
+}
