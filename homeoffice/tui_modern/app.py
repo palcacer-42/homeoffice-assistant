@@ -24,6 +24,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Input, Markdown, Static
 
+from .. import mail as mailmod
 from .. import panes
 from .. import projects as projmod
 from .client import APIError, HomeOfficeAPI, map_remote_brain_path
@@ -435,6 +436,7 @@ class HomeOfficeModernApp(App[None]):
         Binding("C", "open_chat", "Chat", show=False),
         Binding("F", "open_docs", "Docs", show=False),
         Binding("K", "open_contacts", "Contactos", show=False),
+        Binding("A", "toggle_ai", "Resumen IA", show=False),
         Binding("question_mark", "open_help", "Ayuda", show=False),
     ]
 
@@ -457,6 +459,7 @@ class HomeOfficeModernApp(App[None]):
         self.project_scope: str | None = None
         self.show_dismissed = False
         self.show_waiting = False
+        self.show_ai = False
         self.query = ""
         self.zoomed = False
         self.pi_open = False
@@ -1190,6 +1193,43 @@ class HomeOfficeModernApp(App[None]):
             if verlauf:
                 lines += ["", "#### Registro de hoy"]
                 lines.extend(f"- {_clean_bullet(v)}" for v in verlauf[-6:] if _clean_bullet(v))
+        elif self.tab == "mail":
+            lines.append(f"### #{it.get('id')} · {it.get('title')}")
+            meta = []
+            meta.append("cuenta " + ("BTEB" if str(it.get("source")) == "bteb" else str(it.get("source") or "—")))
+            if it.get("published_at"):
+                meta.append(str(it["published_at"])[:10])
+            if it.get("user_state"):
+                meta.append(f"estado {it['user_state']}")
+            due = it.get("ai_deadline") or it.get("deadline_at")
+            if due:
+                meta.append(f"plazo {str(due)[:10]}")
+            lines.append(" · ".join(meta))
+            msg = mailmod.local_message(it.get("url") or "")
+            if msg:
+                if msg.get("from"):
+                    lines.append(f"**De:** {msg['from']}")
+                if msg.get("to"):
+                    lines.append(f"**Para:** {msg['to']}")
+                if msg.get("date"):
+                    lines.append(f"**Fecha:** {msg['date']}")
+                lines += ["", "#### Mensaje", msg.get("body") or "_sin texto_"]
+            else:
+                if it.get("institution"):
+                    lines.append(f"**De:** {it['institution']}")
+                lines += ["", "#### Mensaje"]
+                if it.get("raw_text"):
+                    lines.append(str(it["raw_text"]))
+                else:
+                    lines.append("_El cuerpo no está en el índice; pulsa `o` para abrirlo en Gmail._")
+            if self.show_ai:
+                if it.get("ai_summary"):
+                    lines += ["", "#### Resumen IA", str(it["ai_summary"])]
+                if it.get("ai_next_action"):
+                    lines += ["", f"**Siguiente paso:** _{it['ai_next_action']}_"]
+                lines += ["", "_(`A` oculta el resumen IA)_"]
+            elif it.get("ai_summary"):
+                lines += ["", "_`A` · Resumen IA_"]
         elif self.tab in DESK_TABS:
             score = f"{it['ai_score']}/100" if it.get("ai_score") is not None else str(it.get("rule_priority") or "").upper()
             lines.append(f"### #{it.get('id')} · {it.get('title')}")
@@ -1914,6 +1954,13 @@ class HomeOfficeModernApp(App[None]):
         t = targets[0]
         kind, val = str(t.get("kind") or "url"), str(t.get("value") or "")
         if kind == "url":
+            if str(val).startswith("file://"):
+                # BTEB mailbox: the message is a local .eml. Handing the file url to
+                # LaunchServices opened Mail (and its Gmail inbox) — show the message
+                # in the detail pane instead (user, 2026-12-15).
+                self.action_focus_detail()
+                self._set_status("Mensaje abierto en el panel de detalle")
+                return
             _copy_clipboard(val)
             if sys.platform == "darwin":
                 try:
@@ -2107,6 +2154,12 @@ class HomeOfficeModernApp(App[None]):
 
     def action_open_contacts(self) -> None:
         self.push_screen(ContactsModal(self.api))
+
+    def action_toggle_ai(self) -> None:
+        """Show/hide the AI summary in the detail pane — on request, not always."""
+        self.show_ai = not self.show_ai
+        self._set_status("Resumen IA visible" if self.show_ai else "Resumen IA oculto")
+        self.run_worker(self._render_detail())
 
     def action_open_help(self) -> None:
         self.push_screen(HelpModal())

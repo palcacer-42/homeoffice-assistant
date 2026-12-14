@@ -16,6 +16,7 @@ Hard contract:
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -246,6 +247,65 @@ def tag_project(text: str) -> str:
 
 def gmail_url(thread_id: str) -> str:
     return f"https://mail.google.com/mail/u/0/#all/{thread_id}"
+
+
+def local_message(url: str, limit: int = 8000) -> dict[str, str] | None:
+    """Headers + readable body of a local .eml, when `url` is a file:// path that
+    exists on this machine (the BTEB mailbox store lives in the Mac's
+    Application Support — the cockpit reads it, never sends anything)."""
+    if not str(url or "").startswith("file://"):
+        return None
+    from urllib.parse import unquote, urlparse
+    path = Path(unquote(urlparse(url).path))
+    if not path.is_file():
+        return None
+    try:
+        return parse_eml(path, limit)
+    except Exception:
+        return None
+
+
+def _html_text(raw: str) -> str:
+    raw = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
+    raw = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>|</h[1-6]>", "\n", raw)
+    raw = re.sub(r"<[^>]+>", " ", raw)
+    return html.unescape(raw)
+
+
+def parse_eml(path: Path, limit: int = 8000) -> dict[str, str]:
+    """Read one .eml: the visible headers and the first readable text body."""
+    import email.policy
+    from email.parser import BytesParser
+    msg = BytesParser(policy=email.policy.default).parsebytes(path.read_bytes())
+    body = ""
+    plain, html_parts = None, None
+    for part in (msg.walk() if msg.is_multipart() else [msg]):
+        ctype = part.get_content_type()
+        if part.get_content_maintype() == "multipart" or part.get_filename():
+            continue
+        if ctype == "text/plain" and plain is None:
+            plain = part
+        elif ctype == "text/html" and html_parts is None:
+            html_parts = part
+    chosen = plain or html_parts
+    if chosen is not None:
+        try:
+            text = chosen.get_content()
+        except Exception:
+            payload = chosen.get_payload(decode=True) or b""
+            text = payload.decode("utf-8", "replace")
+        if chosen.get_content_type() == "text/html":
+            text = _html_text(text)
+        lines = [ln.rstrip() for ln in text.splitlines()]
+        body = "\n".join(lines)
+        body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    return {
+        "from": str(msg.get("From") or ""),
+        "to": str(msg.get("To") or ""),
+        "date": str(msg.get("Date") or ""),
+        "subject": str(msg.get("Subject") or ""),
+        "body": body[:limit],
+    }
 
 
 # ── collection ──────────────────────────────────────────────────────────────
@@ -652,20 +712,37 @@ def write_outputs(rows: list[dict[str, Any]], today: date, days: int, stats: dic
     return paths
 
 
+def _is_bteb_sidecar(p: Path, data: dict[str, Any]) -> bool:
+    """BTEB mailbox sidecars (IONOS IMAP) are separate from Pedro's Gmail."""
+    if str(data.get("mailbox") or "").lower() == "bteb":
+        return True
+    if p.name.startswith("MAIL-BTEB-"):
+        return True
+    rows = data.get("rows") or []
+    return bool(rows) and all(str(r.get("mailbox") or "").lower() == "bteb" for r in rows)
+
+
 def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
     """Turn a metadata-only sidecar into cockpit rows (idempotent by thread id)."""
     p = Path(path)
     data = json.loads(p.read_text(encoding="utf-8"))
     if int(data.get("version") or 0) != SIDECAR_VERSION:
         raise GwsError(f"unsupported sidecar version in {p.name}")
+    bteb = _is_bteb_sidecar(p, data)
     new = seen = 0
     for r in data.get("rows") or []:
         waiting = r.get("bucket") == "waiting"
+        if bteb:
+            source = "bteb"
+            url = str(r.get("url") or "https://webmail.ionos.de/")
+        else:
+            source = "gmail"
+            url = gmail_url(r["thread_id"])
         item = {
             "desk": "mail",
-            "source": "gmail",
+            "source": source,
             "external_id": r["thread_id"],
-            "url": gmail_url(r["thread_id"]),
+            "url": url,
             "title": r.get("title") or r.get("subject") or "(no subject)",
             "institution": (r.get("to") if waiting else None) or r.get("sender_name") or r.get("sender_addr") or "",
             "location": r.get("project") or "",
@@ -682,23 +759,58 @@ def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
     return {"imported": seen, "new": new, "sidecar": str(p), "generated": data.get("generated")}
 
 
-def latest_sidecar(directory: Path | str) -> Path | None:
+def latest_sidecar(directory: Path | str, pattern: str = "MAIL-[0-9]*.json") -> Path | None:
     d = Path(directory)
     if not d.is_dir():
         return None
-    files = sorted(d.glob("MAIL-*.json"))
+    files = sorted(d.glob(pattern))
     return files[-1] if files else None
 
 
+def sidecar_files(directory: Path | str) -> list[Path]:
+    """Newest Gmail sidecar + newest BTEB sidecar (separate mailboxes)."""
+    out: list[Path] = []
+    for pattern in ("MAIL-[0-9]*.json", "MAIL-BTEB-*.json"):
+        f = latest_sidecar(directory, pattern)
+        if f is not None and f not in out:
+            out.append(f)
+    return out
+
+
+def _sidecars_mtime(directory: Path | str) -> float:
+    mt = 0.0
+    for p in sidecar_files(directory):
+        try:
+            mt = max(mt, p.stat().st_mtime)
+        except OSError:
+            pass
+    return mt
+
+
 def import_latest(cfg: dict[str, Any], db: Database) -> dict[str, Any]:
-    """Import the newest metadata-only MAIL-*.json from the Brain mail dir."""
+    """Import the newest Gmail and BTEB metadata-only sidecars from the Brain mail dir."""
     mail_dir = Path(cfg.get("output_dir") or ".") / "mail"
-    target = latest_sidecar(mail_dir)
-    if not target:
+    targets = sidecar_files(mail_dir)
+    if not targets:
         return {"imported": 0, "new": 0, "sidecar": None, "mail_dir": str(mail_dir)}
-    res = import_sidecar(target, db)
-    res["mail_dir"] = str(mail_dir)
-    return res
+    imported = new = 0
+    results = []
+    for target in targets:
+        try:
+            res = import_sidecar(target, db)
+        except GwsError:
+            continue
+        imported += int(res.get("imported") or 0)
+        new += int(res.get("new") or 0)
+        results.append(res)
+    return {
+        "imported": imported,
+        "new": new,
+        "sidecar": str(targets[-1]),
+        "sidecars": [r.get("sidecar") for r in results],
+        "results": results,
+        "mail_dir": str(mail_dir),
+    }
 
 
 def _remote_trigger(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -736,15 +848,12 @@ def refresh(cfg: dict[str, Any], db: Database, days: int = 14, cap: int = 600,
         stats = collect(cfg, db, days=days, cap=cap, refresh=True,
                         out_md=out, sidecar=out.with_suffix(".json"), log=log)
         return {"source": "gws", "new": stats.get("new_items", 0), **stats}
-    latest = latest_sidecar(mail_dir)
-    before = latest.stat().st_mtime if latest and latest.exists() else 0.0
+    before = _sidecars_mtime(mail_dir)
     trig = _remote_trigger(cfg)
     if trig.get("triggered"):
         deadline = time.time() + max(1, wait_s)
         while time.time() < deadline:
-            cur = latest_sidecar(mail_dir)
-            if cur and cur.exists() and (latest is None or cur != latest
-                                         or cur.stat().st_mtime > before):
+            if _sidecars_mtime(mail_dir) > before:
                 break
             time.sleep(1.0)
     res = import_latest(cfg, db)

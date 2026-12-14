@@ -426,8 +426,19 @@ def _render_desk_rows(
         score = f"{it['ai_score']}/100" if it.get("ai_score") is not None else it["rule_priority"].upper()
         cls = "urgent" if (it["rule_priority"] == "urgent" or (it.get("ai_score") or 0) >= 80) else "normal"
         deadline = html.escape(it.get("ai_deadline") or it.get("deadline_at") or "—")
-        summary = html.escape(it.get("ai_summary") or it.get("institution") or "")
-        action = html.escape(it.get("ai_next_action") or "")
+        # Mail cards show the mail, not an AI essay on every message (user, 2026-12-15).
+        if desk == "mail":
+            summary = ""
+            action = ""
+        else:
+            summary = html.escape(it.get("ai_summary") or it.get("institution") or "")
+            action = html.escape(it.get("ai_next_action") or "")
+        url = str(it.get("url") or "")
+        title_html = (
+            f"<a href='{html.escape(url)}' target='_blank'>{html.escape(it['title'])}</a>"
+            if url and not url.startswith("file://")
+            else f"<b>{html.escape(it['title'])}</b>"
+        )
         proj_tag = html.escape(str(it.get("location") or ""))
         badge_proj = f"<span class='badge'>{proj_tag}</span>" if proj_tag else ""
         search_blob = html.escape(
@@ -441,7 +452,7 @@ def _render_desk_rows(
             f"data-project='{html.escape(projmod.classify(cfg or {}, it)) if desk in ('agency', 'bteb', 'aperto') else ''}'>"
             f"<div class='row'><span class='badge'>{html.escape(score)}</span>{badge_proj}"
             + (_project_chip(cfg or {}, it) if desk in ("agency", "bteb", "aperto") else "") +
-            f"<a href='{html.escape(it['url'])}' target='_blank'>{html.escape(it['title'])}</a></div>"
+            title_html + "</div>"
             f"<div class='meta'>Fuente: {html.escape(it['source'])} · Plazo: {deadline} · Estado: {html.escape(it['user_state'])}</div>"
             + (f"<div class='summary'>{summary}</div>" if summary else "")
             + (f"<div class='action'>→ {action}</div>" if action else "")

@@ -219,6 +219,13 @@ def render_item_detail(it: dict[str, Any]) -> str:
     if it.get("ai_next_action"):
         lines.append("")
         lines.append(_c(GREEN, f"  Next Action: {it['ai_next_action']}"))
+    if it.get("desk") == "mail":
+        from . import mail as mailmod
+        msg = mailmod.local_message(it.get("url") or "")
+        if msg and msg.get("body"):
+            lines.append("")
+            lines.append(_c(BOLD, "  Message:"))
+            lines.extend(f"  {ln}" for ln in msg["body"][:3000].splitlines())
     if it.get("raw_text"):
         lines.append("")
         lines.append(_c(DIM, "  Excerpt:"))
