@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 DEFAULT_RAG = {
@@ -34,6 +36,13 @@ DEFAULT_RAG = {
     "db": "corpus-paperless.db",
     "paperless_url": "http://workstation:8000",
     "timeout_seconds": 120,
+}
+
+DEFAULT_RAGU = {
+    "bin": "~/.local/bin/ragu",
+    "ssh_host": "mac",
+    "ragu_home": "~/ragu",
+    "timeout_seconds": 45,
 }
 
 
@@ -56,10 +65,19 @@ def rag_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _ssh_bin() -> str | None:
+    return shutil.which("ssh") or (
+        "/run/current-system/sw/bin/ssh" if Path("/run/current-system/sw/bin/ssh").exists() else None
+    )
+
+
 def _ssh(rag: dict[str, Any], remote_cmd: str, timeout: int | None = None) -> tuple[int, str, str]:
     """Run one command on the corpus host. Returns (rc, stdout, stderr)."""
+    ssh = _ssh_bin()
+    if not ssh:
+        return 127, "", "ssh not found on this host"
     argv = [
-        "ssh",
+        ssh,
         "-o",
         "BatchMode=yes",
         "-o",
@@ -112,8 +130,125 @@ def _rag_argv(rag: dict[str, Any], *args: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def search_documents(cfg: dict[str, Any], query: str, top: int = 5) -> tuple[bool, list[dict[str, Any]], str]:
-    """Programmatic corpus search for `ho tui` (returns (ok, results, error_msg))."""
+def ragu_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the [ragu] config block (multimodal archive on Mac)."""
+    import os
+
+    out = dict(DEFAULT_RAGU)
+    out.update({k: v for k, v in (cfg.get("ragu") or {}).items() if v not in (None, "")})
+    for env_key, cfg_key in (
+        ("HOMEOFFICE_RAGU_BIN", "bin"),
+        ("HOMEOFFICE_RAGU_HOST", "ssh_host"),
+        ("HOMEOFFICE_RAGU_HOME", "ragu_home"),
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            out[cfg_key] = val
+    return out
+
+
+def _normalize_ragu_hits(data: dict[str, Any], top: int) -> list[dict[str, Any]]:
+    docs = data.get("documents") or []
+    results: list[dict[str, Any]] = []
+    for doc in docs[: max(1, top)]:
+        raw_path = str(doc.get("path") or "")
+        pages = list(doc.get("pages") or [])
+        best = pages[0] if pages else {}
+        excerpt = ""
+        for pg in pages:
+            txt = str(pg.get("text") or "").strip()
+            if txt:
+                excerpt = txt[:240]
+                break
+        if not excerpt and best.get("image"):
+            excerpt = f"[visual match · page {best.get('page') or '?'} · Qwen3-VL image embedding]"
+        results.append({
+            "doc_id": doc.get("rank") or len(results) + 1,
+            "paperless_id": None,
+            "engine": "ragu",
+            "title": raw_path.rsplit("/", 1)[-1] if raw_path else "(documento)",
+            "path": raw_path,
+            "created_date": "",
+            "correspondent": str(doc.get("kind") or "ragu"),
+            "document_type": str(best.get("source") or "visual-embed"),
+            "score": float(doc.get("score") or 0.0),
+            "best_page": best.get("page"),
+            "pages": len(pages) or 1,
+            "excerpt": excerpt,
+        })
+    return results
+
+
+def search_ragu(
+    cfg: dict[str, Any],
+    query: str,
+    *,
+    scope: str = "documents",
+    top: int = 8,
+) -> tuple[bool, list[dict[str, Any]], str]:
+    """Query `ragu ask <scope> <query>` locally (Mac) or via Tailscale SSH."""
+    from pathlib import Path
+
+    rcfg = ragu_cfg(cfg)
+    local_bin = Path(str(rcfg["bin"])).expanduser()
+    local_db = Path(str(rcfg["ragu_home"])).expanduser() / "ragu.db"
+    timeout = int(rcfg.get("timeout_seconds") or 45)
+    sc = scope if scope in ("documents", "mail") else "documents"
+
+    if local_bin.exists() and local_db.is_file():
+        try:
+            cp = subprocess.run(
+                [str(local_bin), "ask", sc, query],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            rc, out, err = cp.returncode, cp.stdout, cp.stderr
+        except subprocess.TimeoutExpired:
+            return False, [], f"ragu timeout after {timeout}s"
+        except OSError as exc:
+            return False, [], str(exc)
+    else:
+        host = str(rcfg.get("ssh_host") or "").strip()
+        if not host:
+            return False, [], "ragu not local and ragu.ssh_host not configured"
+        remote = f"{rcfg['bin']} ask {shlex.quote(sc)} {shlex.quote(query)}"
+        rc, out, err = _ssh({**rcfg, "ssh_host": host, "timeout_seconds": timeout}, remote, timeout=timeout)
+
+    if rc != 0:
+        return False, [], (err or out or f"ragu failed (rc={rc})").strip()[:240]
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError:
+        return False, [], "unparseable JSON output from ragu"
+    return True, _normalize_ragu_hits(parsed if isinstance(parsed, dict) else {}, top), ""
+
+
+def search_documents(
+    cfg: dict[str, Any],
+    query: str,
+    top: int = 5,
+    *,
+    engine: str = "auto",
+) -> tuple[bool, list[dict[str, Any]], str]:
+    """Corpus search for `ho tui` / web UI (`engine`: auto | ragu | paperless)."""
+    eng = (engine or "auto").strip().lower()
+    if eng == "ragu":
+        return search_ragu(cfg, query, top=top)
+    if eng == "auto":
+        ok_r, res_r, err_r = search_ragu(cfg, query, top=top)
+        if ok_r and res_r:
+            return True, res_r, ""
+        # Fallback to Paperless if Ryzen is reachable
+        ok_p, res_p, err_p = _search_paperless(cfg, query, top=top)
+        if ok_p:
+            return True, res_p, ""
+        return False, [], err_r or err_p
+    return _search_paperless(cfg, query, top=top)
+
+
+def _search_paperless(cfg: dict[str, Any], query: str, top: int = 5) -> tuple[bool, list[dict[str, Any]], str]:
+    """Programmatic Ryzen corpus search (`corpus-paperless.db`)."""
     rag = rag_cfg(cfg)
     rc, out, err = _ssh(rag, _rag_argv(rag, query, str(top), "--json"))
     if rc != 0:

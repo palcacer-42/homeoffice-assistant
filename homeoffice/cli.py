@@ -732,21 +732,32 @@ def main(argv: list[str] | None = None) -> int:
 
             mail_dir = Path(cfg.get("output_dir") or ".") / "mail"
             if args.import_file or args.import_latest:
-                target = (Path(args.import_file).expanduser() if args.import_file
-                          else mailmod.latest_sidecar(mail_dir))
-                if not target or not Path(target).is_file():
-                    print(f"No sidecar to import in {mail_dir}", file=sys.stderr)
-                    return 1
-                try:
-                    res = mailmod.import_sidecar(target, db)
-                except mailmod.GwsError as exc:
-                    print(f"Import failed: {exc}", file=sys.stderr)
-                    return 1
+                if args.import_file:
+                    target = Path(args.import_file).expanduser()
+                    if not target.is_file():
+                        print(f"No sidecar to import: {target}", file=sys.stderr)
+                        return 1
+                    try:
+                        res = mailmod.import_sidecar(target, db)
+                    except mailmod.GwsError as exc:
+                        print(f"Import failed: {exc}", file=sys.stderr)
+                        return 1
+                else:
+                    res = mailmod.import_latest(cfg, db)
+                    if not res.get("sidecar"):
+                        print(f"No sidecar to import in {mail_dir}", file=sys.stderr)
+                        return 1
+                react = res.get("waiting_reactivated") or []
+                react_s = f" · reactivadas {len(react)} en espera" if react else ""
                 if args.json:
                     print(json.dumps(res, indent=2, ensure_ascii=False))
-                else:
+                elif args.import_file:
                     print(f"imported {res['imported']} mail rows from {Path(res['sidecar']).name} "
-                          f"({res['new']} new) · cockpit: tab 2")
+                          f"({res['new']} new){react_s} · cockpit: tab 2")
+                else:
+                    names = ", ".join(Path(s).name for s in (res.get("sidecars") or [])) or Path(res['sidecar']).name
+                    print(f"imported {res['imported']} mail rows from {names} "
+                          f"({res['new']} new){react_s} · cockpit: tab 2")
                 return 0
 
             if args.refresh and not args.dry_run:

@@ -42,9 +42,19 @@ PROJECT_SPECS: list[dict[str, Any]] = [
         "area": "HomeOffice",
         "repo_candidates": [
             "~/Projects/homeoffice-assistant",
+            "/media/naranja/homeoffice/app",
             "/srv/homeoffice/app",
         ],
         "brain_doc": "PROJECTS/HomeOfficeAssistant.md",
+    },
+    {
+        "key": "ragu-embeddings",
+        "name": "ragu & Multimodal Embeddings (Qwen3-VL + chandra)",
+        "area": "HomeCloud",
+        "repo_candidates": [
+            "~/Projects/ragu",
+        ],
+        "brain_doc": "NOTES/01-fleet/ragu-architecture-20261213.md",
     },
     {
         "key": "office-spine-afam",
@@ -52,19 +62,23 @@ PROJECT_SPECS: list[dict[str, Any]] = [
         "area": "AFAM",
         "repo_candidates": [
             "~/afam-work",
+            "/media/naranja/homeoffice/afam-work",
             "~/Projects/homeoffice-assistant",
         ],
         "brain_doc": "PROJECTS/Office.md",
     },
     {
         "key": "personal-site",
-        "name": "example.com (Website & 6-Lang PDFs)",
+        "name": "pedroalcacer.com (Website & 6-Lang PDFs)",
         "area": "Webpage",
         "repo_candidates": [
+            "~/Sites/pedroalcacer-com",
+            "~/Projects/pedroalcacer-com",
             "~/Projects/personal-site",
             "~/Sites/personal-site",
         ],
-        "brain_doc": "PROJECTS/personal-site.md",
+        "brain_doc": "PROJECTS/pedroalcacer-com.md",
+        "brain_doc_fallbacks": ["PROJECTS/Webpage.md", "PROJECTS/personal-site.md"],
     },
     {
         "key": "aperto-artists-management",
@@ -83,6 +97,30 @@ PROJECT_SPECS: list[dict[str, Any]] = [
             "~/Projects/bteb-management-agency",
         ],
         "brain_doc": "PROJECTS/ManagementAgency.md",
+    },
+    {
+        "key": "bteb-mail-telegram",
+        "name": "[BTEB] Postfach IMAP & Telegram Service",
+        "area": "BTEB",
+        "repo_candidates": [
+            "~/Projects/bteb-mail",
+            "~/Projects/bteb-telegram",
+        ],
+        "brain_doc": "NOTES/02-agents/bteb-korrespondenz-stil.md",
+    },
+    {
+        "key": "pedroalcacer-newsletter",
+        "name": "Pedroalcacer Newsletter (Quincenal)",
+        "area": "Newsletter",
+        "repo_candidates": [],
+        "brain_doc": "PROJECTS/PedroalcacerNewsletter.md",
+    },
+    {
+        "key": "sonate-bolognese",
+        "name": "Sonate in stile Bolognese",
+        "area": "Sonate",
+        "repo_candidates": [],
+        "brain_doc": "PROJECTS/SonateInStileBolognese.md",
     },
     {
         "key": "nix-fleet",
@@ -422,7 +460,9 @@ def _collect_repo_entries(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
 
     # Check Pi deploy manifest if running on Pi
-    pi_manifest = Path("/srv/homeoffice/app/.deploy-manifest.sha256")
+    pi_manifest = Path("/media/naranja/homeoffice/app/.deploy-manifest.sha256")
+    if not pi_manifest.is_file():
+        pi_manifest = Path("/srv/homeoffice/app/.deploy-manifest.sha256")
     pi_deploy_note = ""
     if pi_manifest.is_file():
         try:
@@ -447,6 +487,13 @@ def _collect_repo_entries(cfg: dict[str, Any]) -> list[dict[str, Any]]:
         git_info = live_git or snap_repos.get(key)
         doc_rel = spec.get("brain_doc", "")
         doc_path = (shared_dir / doc_rel) if (doc_rel and shared_dir.is_dir()) else Path()
+        if not doc_path.is_file() and shared_dir.is_dir():
+            for fb in spec.get("brain_doc_fallbacks") or []:
+                cand_doc = shared_dir / fb
+                if cand_doc.is_file():
+                    doc_rel = fb
+                    doc_path = cand_doc
+                    break
         doc_date, doc_headline = _extract_latest_doc_heading(doc_path) if doc_rel else ("", "")
 
         details: list[str] = []
@@ -497,14 +544,14 @@ def _collect_repo_entries(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def _collect_health_news(cfg: dict[str, Any], max_notes: int = 8) -> list[dict[str, Any]]:
+def _collect_health_news(cfg: dict[str, Any], max_notes: int = 14) -> list[dict[str, Any]]:
     shared_dir = Path(str(cfg.get("brain_shared_dir") or "")).expanduser()
     notes_root = shared_dir / "NOTES"
     if not notes_root.is_dir():
         return []
 
     candidates: list[tuple[float, str, Path]] = []
-    for dom in ("04-incidents", "01-fleet", "02-agents", "03-desktop"):
+    for dom in ("04-incidents", "01-fleet", "02-agents", "03-desktop", "05-guides"):
         dpath = notes_root / dom
         if not dpath.is_dir():
             continue
@@ -575,7 +622,7 @@ def collect_dev_status(
     muscle_info = muscle if muscle is not None else check_muscle(cfg)
     servers = _collect_server_entries(cfg, db, muscle_info)
     repos = _collect_repo_entries(cfg)
-    news = _collect_health_news(cfg, max_notes=8)
+    news = _collect_health_news(cfg, max_notes=14)
 
     all_entries: list[dict[str, Any]] = []
     for idx, item in enumerate([*servers, *repos, *news], start=1):

@@ -246,6 +246,12 @@ class HomeOfficeAPI:
     def get_newsletter(self) -> dict[str, Any]:
         return dict(self._request("/api/newsletter"))
 
+    def get_overview(self) -> dict[str, Any]:
+        return dict(self._request("/api/overview", timeout=10.0))
+
+    def get_mail_status(self) -> dict[str, Any]:
+        return dict(self._request("/api/mail/status", timeout=6.0))
+
     def refresh_newsletter(self) -> dict[str, Any]:
         return dict(self._request("/api/newsletter/refresh", method="POST", payload={}, timeout=20.0))
 
@@ -266,12 +272,15 @@ class HomeOfficeAPI:
             )
         )
 
-    def search_docs(self, query: str, top: int = 8) -> dict[str, Any]:
+    def search_docs(self, query: str, top: int = 8, *, engine: str = "auto") -> dict[str, Any]:
+        payload: dict[str, Any] = {"query": query, "top": int(top)}
+        if engine and engine != "auto":
+            payload["engine"] = engine
         return dict(
             self._request(
                 "/api/docs/search",
                 method="POST",
-                payload={"query": query, "top": int(top)},
+                payload=payload,
                 timeout=45.0,
             )
         )

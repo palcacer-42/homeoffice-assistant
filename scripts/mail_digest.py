@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from homeoffice import mail as mailmod  # noqa: E402
+from homeoffice.config import load_config  # noqa: E402
 
 
 class _NullDB:
@@ -46,7 +47,11 @@ def main(argv: list[str] | None = None) -> int:
 
     state = Path(__import__("os").environ.get("HO_MAIL_STATE_DIR",
                                               str(Path.home() / ".local" / "state" / "ho-mail")))
-    cfg = {"mail": {"state_dir": str(state)}}
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = {}
+    cfg.setdefault("mail", {})["state_dir"] = str(state)
     stats = mailmod.collect(
         cfg, _NullDB(),  # type: ignore[arg-type]
         days=args.days, cap=args.cap, refresh=args.refresh, store=False,

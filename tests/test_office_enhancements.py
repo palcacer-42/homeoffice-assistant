@@ -27,6 +27,7 @@ class TestSpanishLocalizationAndNewsletter(unittest.TestCase):
         (self.shared / "PROJECTS").mkdir(parents=True)
         (self.shared / "NOTES" / "01-fleet").mkdir(parents=True)
         self.cfg = load_config()
+        self.cfg["profile"] = dict(self.cfg.get("profile") or {}, owner="Alex")
         self.cfg["brain_shared_dir"] = str(self.shared)
         self.cfg["output_dir"] = str(self.out)
         self.db = Database(self.root / "ho.db")
@@ -152,6 +153,9 @@ class TestSpanishLocalizationAndNewsletter(unittest.TestCase):
         self.db.add_task_note(tid, "plaza sí, pago el viernes", author="homeoffice@workstation")
         old = self.db.add_task("Tarea antigua", "BTEB", "", "normal")
         self.db.add_task_note(old, "nota de hace un mes", author="homeoffice@workstation")
+        self.db.conn.execute(
+            "UPDATE task_notes SET created_at = '2026-12-14T08:00:00Z' WHERE task_id = ?", (tid,)
+        )
         self.db.conn.execute(
             "UPDATE task_notes SET created_at = '2026-11-10T08:00:00Z' WHERE task_id = ?", (old,)
         )
@@ -287,6 +291,7 @@ class TestSpineOpsAndWebRender(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.cfg = load_config()
+        self.cfg["profile"] = dict(self.cfg.get("profile") or {}, owner="Alex")
         self.cfg["brain_shared_dir"] = str(self.root / "SHARED")
         self.cfg["output_dir"] = str(self.root / "SHARED" / "HOMEOFFICE")
         (self.root / "SHARED" / "HOMEOFFICE" / "office").mkdir(parents=True)

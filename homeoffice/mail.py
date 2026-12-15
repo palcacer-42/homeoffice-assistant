@@ -592,12 +592,21 @@ def collect(cfg: dict[str, Any], db: Database, days: int = 14, cap: int = 600,
     buckets: dict[str, int] = {}
     stored = 0
     tasks_new = 0
+    reactivated: list[dict[str, Any]] = []
     for c in rows:
         buckets[c["bucket"]] = buckets.get(c["bucket"], 0) + 1
         if c["bucket"] == "noise" or not store:
             continue
         _, is_new = db.upsert_item(to_item(c))
         stored += 1 if is_new else 0
+        if is_new and not c.get("outbound"):
+            dt = c.get("date")
+            reactivated += db.reactivate_waiting_tasks_for_mail(
+                sender=f"{c.get('sender_name') or ''} {c.get('sender_addr') or ''}",
+                subject=str(c.get("raw_subject") or c.get("subject") or ""),
+                url=gmail_url(c["thread_id"]),
+                received_at=dt.date().isoformat() if hasattr(dt, "date") else str(dt or ""),
+            )
         if waiting_tasks and store and c["bucket"] == "waiting":
             key = f"mail-{c['thread_id'][:16]}"
             if not db.task_exists(key):
@@ -617,6 +626,7 @@ def collect(cfg: dict[str, Any], db: Database, days: int = 14, cap: int = 600,
         "buckets": buckets,
         "new_items": stored,
         "waiting_tasks_created": tasks_new,
+        "waiting_reactivated": reactivated,
         "elapsed_s": round(time.time() - started, 1),
     }
     if out_md:
@@ -781,6 +791,7 @@ def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
         raise GwsError(f"unsupported sidecar version in {p.name}")
     bteb = _is_bteb_sidecar(p, data)
     new = seen = 0
+    reactivated: list[dict[str, Any]] = []
     for r in data.get("rows") or []:
         waiting = r.get("bucket") == "waiting"
         if bteb:
@@ -822,7 +833,20 @@ def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
         _, is_new = db.upsert_item(item)
         seen += 1
         new += 1 if is_new else 0
-    return {"imported": seen, "new": new, "sidecar": str(p), "generated": data.get("generated")}
+        if is_new and not outbound:
+            reactivated += db.reactivate_waiting_tasks_for_mail(
+                sender=f"{r.get('sender_name') or ''} {r.get('sender_addr') or ''}",
+                subject=str(r.get("subject") or item["title"] or ""),
+                url=url,
+                received_at=str(r.get("date") or ""),
+            )
+    return {
+        "imported": seen,
+        "new": new,
+        "waiting_reactivated": reactivated,
+        "sidecar": str(p),
+        "generated": data.get("generated"),
+    }
 
 
 def latest_sidecar(directory: Path | str, pattern: str = "MAIL-[0-9]*.json") -> Path | None:
@@ -860,6 +884,7 @@ def import_latest(cfg: dict[str, Any], db: Database) -> dict[str, Any]:
     if not targets:
         return {"imported": 0, "new": 0, "sidecar": None, "mail_dir": str(mail_dir)}
     imported = new = 0
+    reactivated: list[dict[str, Any]] = []
     results = []
     for target in targets:
         try:
@@ -868,10 +893,12 @@ def import_latest(cfg: dict[str, Any], db: Database) -> dict[str, Any]:
             continue
         imported += int(res.get("imported") or 0)
         new += int(res.get("new") or 0)
+        reactivated += list(res.get("waiting_reactivated") or [])
         results.append(res)
     return {
         "imported": imported,
         "new": new,
+        "waiting_reactivated": reactivated,
         "sidecar": str(targets[-1]),
         "sidecars": [r.get("sidecar") for r in results],
         "results": results,
@@ -883,13 +910,16 @@ def _remote_trigger(cfg: dict[str, Any]) -> dict[str, Any]:
     """Ask the Mac launchd job to run a fresh read-only Gmail triage."""
     host = str((cfg.get("mail") or {}).get("ssh_host")
                or (cfg.get("afam") or {}).get("ssh_host") or "").strip()
-    if not host or not shutil.which("ssh"):
+    ssh = shutil.which("ssh") or (
+        "/run/current-system/sw/bin/ssh" if Path("/run/current-system/sw/bin/ssh").exists() else None
+    )
+    if not host or not ssh:
         return {"triggered": False, "reason": "no ssh host configured"}
     label = str((cfg.get("mail") or {}).get("launchd_label") or "com.palcacer.homeoffice-mail").strip()
     cmd = f"launchctl kickstart -p gui/$(id -u)/{label} >/dev/null"
     try:
         cp = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd],
+            [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd],
             capture_output=True, text=True, timeout=25,
         )
     except Exception as exc:  # noqa: BLE001

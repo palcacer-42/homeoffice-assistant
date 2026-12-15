@@ -26,11 +26,12 @@ from .contacts import load_summary as load_contacts_summary
 from .db import Database, utc_now
 from .desks.academic import collect_academic_desk, puntual_hits as academic_puntual_hits
 from .desks.agency import collect_agency_desk
-from .desks.briefing import _read_agency_todo_highlights, _read_open_brain_tasks, generate_briefing
+from .desks.briefing import _read_agency_todo_highlights, _read_open_brain_tasks, generate_briefing, read_bteb_shared_todos
 from .dev import collect_dev_status, write_repo_snapshot
 from .doc import search_documents
 from .doctor import run_doctor
 from .newsletter import build_newsletter
+from .overview import build_overview
 from .spine import mirror_errors
 
 
@@ -366,6 +367,7 @@ def _render_contacts_card(summary: dict[str, Any] | None) -> str:
     b = summary.get("buckets") or {}
     ys = summary.get("year_span") or {}
     rel = summary.get("propose_by_relationship") or {}
+    past_hosts = next((v for k, v in rel.items() if "past host" in str(k).lower()), 0)
     langs = ", ".join(f"{k}:{v}" for k, v in (summary.get("propose_by_lang") or {}).items())
     locs = ", ".join(f"{loc} ({n})" for loc, n in (summary.get("propose_top_locations") or [])[:5])
     guide_rows = "".join(
@@ -379,7 +381,7 @@ def _render_contacts_card(summary: dict[str, Any] | None) -> str:
         f"<b>{summary.get('total_messages_indexed', 0):,} mensajes ({ys.get('min_year', '?')}–{ys.get('max_year', '?')})</b></div>"
         "<div class='stats-row'>"
         f"<div class='stat'><b>{b.get('propose', 0)}</b><span>Para proponer</span></div>"
-        f"<div class='stat'><b>{rel.get('Past Host / Booked Alex', 0)}</b><span>Anfitriones A+</span></div>"
+        f"<div class='stat'><b>{past_hosts}</b><span>Anfitriones A+</span></div>"
         f"<div class='stat'><b>{b.get('crm_warm_overlaps', 0)}</b><span>Solapamientos CRM</span></div>"
         f"<div class='stat'><b>{b.get('newsletter', 0)}</b><span>Newsletter</span></div>"
         f"<div class='stat'><b>{b.get('bteb_isolated', 0)}</b><span>BTEB (aislado)</span></div>"
@@ -471,11 +473,99 @@ def _in_project(cfg: dict[str, Any], item: dict[str, Any], project: str) -> bool
     return value in (project, projmod.BOTH, projmod.UNCLASSIFIED)
 
 
+def _render_mail_status_card(mstatus: dict[str, Any]) -> str:
+    gm = mstatus.get("gmail") or {}
+    bt = mstatus.get("bteb") or {}
+
+    def _box(info: dict[str, Any], label: str, badge_cls: str) -> str:
+        if not info.get("present"):
+            return f"<div class='card'><span class='badge {badge_cls}'>{label}</span> Sin digest todavía</div>"
+        ts = html.escape(str(info.get("generated_at") or info.get("generated") or "?"))
+        age = info.get("age_minutes")
+        stale = " <span class='badge badge-warn'>DESACTUALIZADO</span>" if info.get("stale") else " <span class='badge badge-ok'>AL DÍA</span>"
+        b = info.get("buckets") or {}
+        ans = int(b.get("answer") or 0) + int(b.get("deadline") or 0) + int(b.get("event") or 0)
+        unread = int(info.get("unread") or 0)
+        age_s = f" (hace {age}m)" if isinstance(age, int) else ""
+        items = "".join(
+            f"<li><b>{'[NO LEÍDO] ' if a.get('unread') else ''}{html.escape(a.get('title', ''))}</b> — "
+            f"{html.escape(a.get('sender', ''))} ({html.escape(a.get('date', ''))})</li>"
+            for a in (info.get("actionable") or [])[:4]
+        )
+        return (
+            f"<div class='card card-accent'><div class='row'>"
+            f"<span class='badge {badge_cls}'>{label}</span>"
+            f"<b>{ans} accionables · {unread} sin leer</b>{stale}</div>"
+            f"<div class='meta'>Último sync: {ts}{age_s} · {info.get('threads_total', 0)} hilos</div>"
+            + (f"<ul>{items}</ul>" if items else "<div class='meta'>Sin pendientes de respuesta.</div>")
+            + "</div>"
+        )
+
+    return _box(gm, "GMAIL", "badge-ok") + _box(bt, "BTEB (Postfach)", "badge-bteb")
+
+
+def _render_ragu_card(ragu: dict[str, Any]) -> str:
+    if not ragu.get("present"):
+        return ""
+    v = ragu.get("verdicts") or {}
+    caps = "".join(f"<li>{html.escape(c)}</li>" for c in (ragu.get("capabilities") or [])[:4])
+    samples = ", ".join(html.escape(s) for s in (ragu.get("sample_yes") or [])[:4])
+    return (
+        "<div class='card card-accent'>"
+        "<div class='row'><span class='badge badge-ok'>RAGU & MULTIMODAL EMBEDDINGS</span>"
+        f"<b>{ragu.get('docs_indexed', 0)} docs · {ragu.get('pages_indexed', 0)} pág · "
+        f"{ragu.get('proposals_total', 0)} propuestas</b></div>"
+        f"<div class='meta'>Review sheet ({ragu.get('docs_read', 0)} leídos): "
+        f"<b>{v.get('yes', 0)} sí</b> · {v.get('partial', 0)} parcial · {v.get('no', 0)} no · "
+        f"Archivos espejo: {ragu.get('mirrored_files', 0)}</div>"
+        + (f"<ul>{caps}</ul>" if caps else "")
+        + (f"<div class='meta'>Ejemplos verificados: {samples}</div>" if samples else "")
+        + "</div>"
+    )
+
+
+def _render_project_workspace_cards(ov: dict[str, Any], key: str) -> str:
+    pst = (ov.get("projects") or {}).get(key) or {}
+    parts: list[str] = []
+    tasks = pst.get("open_tasks") or []
+    if tasks:
+        lis = "".join(
+            f"<li><b>#{t['id']}</b> {html.escape(t['title'])}"
+            + (f" <span class='meta'>(vence {html.escape(t['due_date'])})</span>" if t.get("due_date") else "")
+            + "</li>"
+            for t in tasks[:12]
+        )
+        parts.append(f"<div class='card'><b>Tareas abiertas ({len(tasks)})</b><ul>{lis}</ul></div>")
+    if key == "bteb":
+        shared = pst.get("shared_todos") or []
+        if shared:
+            lis = "".join(
+                f"<li><span class='badge badge-bteb'>{html.escape(s['owner'])} · {html.escape(s['id'])}</span> "
+                f"{html.escape(s['title'])}"
+                + (f" <span class='meta'>({html.escape(s['due'])})</span>" if s.get("due") else "")
+                + "</li>"
+                for s in shared[:15]
+            )
+            parts.append(f"<div class='card'><b>Lista compartida con Johann ({len(shared)})</b><ul>{lis}</ul></div>")
+        mb = pst.get("mailbox") or {}
+        act = mb.get("actionable") or []
+        if act:
+            lis = "".join(
+                f"<li><b>{html.escape(a['title'])}</b> — {html.escape(a['sender'])} ({html.escape(a['date'])})</li>"
+                for a in act[:6]
+            )
+            parts.append(f"<div class='card card-accent'><b>Correo BTEB (Postfach)</b><ul>{lis}</ul></div>")
+    elif key == "afam" and pst.get("verdict"):
+        parts.append(f"<div class='card card-accent'><b>AFAM023 Liuto:</b> {html.escape(pst['verdict'])}</div>")
+    return "".join(parts)
+
+
 def _render_html(cfg: dict[str, Any], db: Database) -> str:
     counts = db.summary_counts()
     muscle = check_muscle(cfg)
     doc_rep = run_doctor(cfg, db)
     dev_rep = collect_dev_status(cfg, db, muscle=muscle)
+    ov = build_overview(cfg, db)
     acad = db.list_items(desk="academic", limit=50)
     agency_all = db.list_items(desk="agency", limit=200)
     # BTEB y Aperto separados; lo no clasificado sale en las dos, marcado.
@@ -498,6 +588,11 @@ def _render_html(cfg: dict[str, Any], db: Database) -> str:
     nl_html = _md_to_html(nl_md)
 
     mail_html = _render_desk_rows(mail, desk="mail") if mail else "<p class='muted'>Sin correos importados — ejecuta <code>ho mail --import-latest</code>.</p>"
+    mail_status_html = _render_mail_status_card(ov.get("mail_status") or {})
+    ragu_html = _render_ragu_card(ov.get("ragu") or {})
+    bteb_ws_html = _render_project_workspace_cards(ov, "bteb")
+    aperto_ws_html = _render_project_workspace_cards(ov, "aperto")
+    afam_ws_html = _render_project_workspace_cards(ov, "afam")
     contacts_html = _render_contacts_card(contacts_sum)
 
     today_iso = date.today().isoformat()
@@ -719,21 +814,24 @@ def _render_html(cfg: dict[str, Any], db: Database) -> str:
     <h2 style="margin:0;flex:1">Boletín Matutino ({html.escape(nl_name)})</h2>
     <button class="primary" onclick="refreshNewsletter()">Regenerar boletín</button>
   </div>
+  {ragu_html}
   <div id="nl-body">{nl_html}</div>
 </div>
 
 <div id="pane-mail" class="tab-pane panel">
-  <h2>Correo y Bóveda de Contactos (15 años)</h2>
+  <h2>Correo (Gmail + BTEB) y Bóveda de Contactos (15 años)</h2>
+  {mail_status_html}
   {contacts_html}
   <div class="toolbar">
     <input id="q-mail" placeholder="Buscar remitente, asunto o proyecto…" oninput="filterDesk('mail')" style="flex:1;min-width:200px">
-    <select id="f-mail" onchange="filterDesk('mail')"><option value="all">Todos</option><option value="top">Prioritarios</option><option value="star">Marcados</option></select>
+    <select id="f-mail" onchange="filterDesk('mail')"><option value="all" selected>Todos</option><option value="top">Prioritarios</option><option value="star">Marcados</option></select>
   </div>
   {mail_html}
 </div>
 
 <div id="pane-afam" class="tab-pane panel">
   <h2>Desk 1 · Radar AFAM y Academia</h2>
+  {afam_ws_html}
   <div class="toolbar">
     <input id="q-afam" placeholder="Buscar conservatorio, código o plaza…" oninput="filterDesk('afam')" style="flex:1;min-width:200px">
     <select id="f-afam" onchange="filterDesk('afam')"><option value="top">Top</option><option value="all" selected>Todos</option><option value="star">Marcados</option></select>
@@ -743,7 +841,8 @@ def _render_html(cfg: dict[str, Any], db: Database) -> str:
 
 <div id="pane-bteb" class="tab-pane panel">
   <h2>BTEB · Barocktrompeten Ensemble Berlin</h2>
-  <p class="muted">Convocatorias y noticias que encajan con el ensemble (trompetas naturales, timbales, ciclos de órgano). Lo que sirve a los dos proyectos aparece también en Aperto, marcado «BTEB+Aperto». La prensa de sector queda fuera de las dos pestañas ({sector_cnt} noticias).</p>
+  <p class="muted">Tareas BTEB, lista compartida con Johann, correo BTEB Postfach y convocatorias del ensemble. Aislado de Aperto.</p>
+  {bteb_ws_html}
   <div class="toolbar">
     <input id="q-bteb" placeholder="Buscar festival, convocatoria, órgano…" oninput="filterDesk('bteb')" style="flex:1;min-width:200px">
     <select id="f-bteb" onchange="filterDesk('bteb')"><option value="top">Top</option><option value="all" selected>Todos</option><option value="star">Marcados</option></select>
@@ -753,7 +852,8 @@ def _render_html(cfg: dict[str, Any], db: Database) -> str:
 
 <div id="pane-aperto" class="tab-pane panel">
   <h2>Aperto Artists · roster</h2>
-  <p class="muted">Música antigua de cámara: laúd, tiorba, guitarra barroca, Voz Latina y el resto del roster. Filtro propio, separado de BTEB. La prensa de sector queda fuera de las dos pestañas ({sector_cnt} noticias).</p>
+  <p class="muted">Tareas Aperto, correo etiquetado y convocatorias de cámara/laúd/Voz Latina. Aislado de BTEB.</p>
+  {aperto_ws_html}
   <div class="toolbar">
     <input id="q-aperto" placeholder="Buscar festival, laúd, tiorba…" oninput="filterDesk('aperto')" style="flex:1;min-width:200px">
     <select id="f-aperto" onchange="filterDesk('aperto')"><option value="top">Top</option><option value="all" selected>Todos</option><option value="star">Marcados</option></select>
@@ -1132,6 +1232,7 @@ def create_server(
                             "parked_waiting": [_enrich_task(t) for t in parked_waiting],
                             "notes_map": notes_map,
                             "anna_todos": _read_agency_todo_highlights(cfg.get("brain_shared_dir", ""), max_items=8),
+                            "bteb_shared_todos": read_bteb_shared_todos(cfg.get("brain_shared_dir", "")),
                             "brain_highlights": _read_open_brain_tasks(cfg.get("brain_shared_dir", ""), max_items=8),
                         },
                     )
@@ -1241,6 +1342,10 @@ def create_server(
                     self._send_json(200, collect_dev_status(cfg, db))
                 elif parsed.path == "/api/doctor":
                     self._send_json(200, run_doctor(cfg, db))
+                elif parsed.path == "/api/overview":
+                    self._send_json(200, build_overview(cfg, db))
+                elif parsed.path == "/api/mail/status":
+                    self._send_json(200, mailmod.mail_status(cfg, db))
                 elif parsed.path == "/api/newsletter":
                     name, md = _load_newsletter_md(cfg, db)
                     self._send_json(200, {"file": name, "markdown": md})
@@ -1399,8 +1504,12 @@ def create_server(
                         self._send_json(400, {"ok": False, "results": [], "error": "consulta vacía"})
                         return
                     top = int(body.get("top") or 8)
-                    ok, results, err = search_documents(cfg, query, top=top)
-                    self._send_json(200, {"ok": ok, "results": results, "error": err})
+                    engine = str(body.get("engine") or "auto").strip().lower()
+                    if engine and engine != "auto":
+                        ok, results, err = search_documents(cfg, query, top=top, engine=engine)
+                    else:
+                        ok, results, err = search_documents(cfg, query, top=top)
+                    self._send_json(200, {"ok": ok, "engine": engine, "results": results, "error": err})
                 elif parts == ["api", "dev", "snapshot"]:
                     snap = write_repo_snapshot(cfg)
                     self._send_json(200, {"ok": True, **snap})

@@ -332,10 +332,11 @@ Screen {
     display: block;
 }
 
-/* Detail panel: 1-line uniform segmented action strip + Markdown */
+/* Detail panel: task actions stay visible (2-col auto grid, wraps as needed) */
 #action-strip {
-    height: 1;
-    layout: horizontal;
+    height: auto;
+    layout: grid;
+    grid-size: 2;
     background: #181825;
     margin: 0 0 1 0;
     overflow: hidden;

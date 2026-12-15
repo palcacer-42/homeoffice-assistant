@@ -227,18 +227,44 @@ class ChatModal(_BaseModal):
 
 
 class DocSearchModal(_BaseModal):
-    def __init__(self, api: HomeOfficeAPI, open_cb: Callable[[dict[str, Any]], None]) -> None:
+    ENGINES = ("auto", "ragu", "paperless")
+    ENGINE_LABELS = {
+        "auto": "Auto (ragu→Paperless)",
+        "ragu": "ragu (multimodal)",
+        "paperless": "Paperless (Ryzen)",
+    }
+
+    def __init__(
+        self,
+        api: HomeOfficeAPI,
+        open_cb: Callable[[dict[str, Any]], None],
+        ragu_info: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__()
         self.api = api
         self.open_cb = open_cb
+        self.ragu_info = ragu_info or {}
+        self._engine_idx = 0
         self._results: list[dict[str, Any]] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="docs-win", classes="modal-win") as win:
-            win.border_title = "BUSCAR DOCUMENTOS (PAPERLESS / AFAM)"
+            win.border_title = "BUSCAR DOCUMENTOS · RAGU MULTIMODAL / PAPERLESS"
             win.border_subtitle = "Enter buscar · Esc cerrar"
+            r = self.ragu_info
+            if r.get("present"):
+                v = r.get("verdicts") or {}
+                banner = (
+                    f"ragu: {r.get('docs_indexed', 0)} docs · {r.get('pages_indexed', 0)} pág · "
+                    f"Qwen3-VL-Embedding-8B + chandra-ocr-2 · review: {v.get('yes', 0)} sí / "
+                    f"{v.get('partial', 0)} parcial"
+                )
+            else:
+                banner = "Busca por contenido visual y texto (ragu en Mac) o Paperless (Ryzen)"
+            yield Static(banner, id="pi-sub")
             with Horizontal(id="doc-search-row"):
-                yield Input(placeholder="Palabra clave (contrato, diploma, Bologna…)", id="doc-query")
+                yield Input(placeholder="Palabra clave o pregunta (Ferrara, Porpora, contrato…)", id="doc-query")
+                yield Button(self.ENGINE_LABELS[self.ENGINES[0]], id="doc-engine")
                 yield Button("Buscar", id="doc-go", variant="primary")
             yield DataTable(id="doc-table", cursor_type="row")
             with Horizontal(classes="modal-footer"):
@@ -248,34 +274,45 @@ class DocSearchModal(_BaseModal):
 
     def on_mount(self) -> None:
         tbl = self.query_one("#doc-table", DataTable)
-        tbl.add_columns("ID", "Fecha", "Tipo", "Corresponsal", "Título")
+        tbl.add_columns("ID", "Motor/Fecha", "Tipo", "Página/Origen", "Título")
         self.query_one("#doc-query", Input).focus()
 
     async def _search(self) -> None:
         q = self.query_one("#doc-query", Input).value.strip()
         if not q:
             return
+        eng = self.ENGINES[self._engine_idx]
         status = self.query_one("#doc-status", Static)
         tbl = self.query_one("#doc-table", DataTable)
-        status.update("Buscando en Ryzen…")
+        status.update(f"Buscando ({eng})…")
         try:
-            res = await asyncio.to_thread(self.api.search_docs, q, 10)
+            res = await asyncio.to_thread(self.api.search_docs, q, 10, engine=eng)
             if not res.get("ok"):
-                status.update(f"Error: {res.get('error') or 'Ryzen no disponible'}")
+                status.update(f"Error: {res.get('error') or 'sin resultados'}")
                 return
             self._results = list(res.get("results") or [])
             tbl.clear()
             for idx, r in enumerate(self._results):
-                ident = f"p:{r['paperless_id']}" if r.get("paperless_id") else f"d:{r.get('doc_id')}"
+                ident = (
+                    f"r:{r['doc_id']}"
+                    if r.get("engine") == "ragu"
+                    else (f"p:{r['paperless_id']}" if r.get("paperless_id") else f"d:{r.get('doc_id')}")
+                )
+                meta_col = str(r.get("engine") or r.get("created_date") or r.get("year") or "—")[:12]
+                pg_col = (
+                    f"p.{r.get('best_page') or '?'}"
+                    if r.get("engine") == "ragu"
+                    else str(r.get("correspondent") or "—")[:16]
+                )
                 tbl.add_row(
                     ident,
-                    str(r.get("created_date") or r.get("year") or "—"),
+                    meta_col,
                     str(r.get("document_type") or "—")[:16],
-                    str(r.get("correspondent") or "—")[:18],
+                    pg_col,
                     str(r.get("title") or "(sin título)")[:48],
                     key=str(idx),
                 )
-            status.update(f"{len(self._results)} resultado(s)")
+            status.update(f"{len(self._results)} resultado(s) via {eng}")
         except APIError as exc:
             status.update(f"Error: {exc}")
 
@@ -295,6 +332,10 @@ class DocSearchModal(_BaseModal):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "doc-go":
             await self._search()
+        elif event.button.id == "doc-engine":
+            self._engine_idx = (self._engine_idx + 1) % len(self.ENGINES)
+            eng = self.ENGINES[self._engine_idx]
+            event.button.label = self.ENGINE_LABELS[eng]
         elif event.button.id == "doc-open":
             self._open_selected()
         elif event.button.id == "doc-close":
@@ -327,13 +368,14 @@ class ContactsModal(_BaseModal):
             b = data.get("buckets") or {}
             ys = data.get("year_span") or {}
             rel = data.get("propose_by_relationship") or {}
+            past_hosts = next((v for k, v in rel.items() if "past host" in str(k).lower()), 0)
             locs = ", ".join(f"{loc} ({n})" for loc, n in (data.get("propose_top_locations") or [])[:6])
             langs = ", ".join(f"{k}: {v}" for k, v in (data.get("propose_by_lang") or {}).items())
             lines = [
                 f"### {data.get('total_messages_indexed', 0):,} mensajes ({ys.get('min_year', '?')}–{ys.get('max_year', '?')})",
                 "",
                 f"- **Para proponer:** {b.get('propose', 0)}",
-                f"- **Anfitriones A+ (Past Host):** {rel.get('Past Host / Booked Alex', 0)}",
+                f"- **Anfitriones A+ (Past Host):** {past_hosts}",
                 f"- **Solapamientos CRM:** {b.get('crm_warm_overlaps', 0)}",
                 f"- **Newsletter:** {b.get('newsletter', 0)}",
                 f"- **BTEB (aislado):** {b.get('bteb_isolated', 0)}",
@@ -1201,14 +1243,18 @@ class WaitModal(ModalScreen[dict[str, str] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="wait-win", classes="modal-win compact") as win:
-            win.border_title = f"APARCAR EN ESPERA · T#{self.task_id}"
+            win.border_title = f"PENDIENTE / EN ESPERA · T#{self.task_id}"
             win.border_subtitle = "Esc cancelar"
-            yield Label("Esperando a (persona o entidad)", classes="field-label")
-            yield Input(value=self.waiting_on, placeholder="Anna / Bologna Festival…", id="wm-who")
+            yield Label("¿Esperando a quién? (persona o entidad; vacío = solo pendiente)", classes="field-label")
+            yield Input(value=self.waiting_on, placeholder="Micha / Anna / Bologna Festival…", id="wm-who")
             yield Label("Fecha de seguimiento YYYY-MM-DD (opcional)", classes="field-label")
             yield Input(value=self.due_date, placeholder="2026-12-21", id="wm-until")
+            yield Label(
+                "Si llega un correo de esa persona, la tarea se reabre sola con una nota para valorar la respuesta.",
+                classes="field-label",
+            )
             with Horizontal(classes="modal-footer"):
-                yield Button("Aparcar", id="wm-save", variant="primary")
+                yield Button("Guardar pendiente", id="wm-save", variant="primary")
                 yield Button("Cancelar (Esc)", id="wm-cancel")
 
     def on_mount(self) -> None:
@@ -1300,11 +1346,12 @@ HELP_MARKDOWN = """
 - **p** abre **`pi`** (TUI normal) en el panel inferior con el contexto exacto de la fila.
 - Mientras el terminal tiene foco, **todo lo que escribes va a pi** (`z`, `q`, `i`, flechas…).
 - **Alt+Z**: zoom / restaurar el panel pi · **Alt+I**: ocultar / mostrar · **Alt+W**: Pulso y decisiones · **Alt+B**: barra lateral · **Alt+P**: consola RPC flotante · **Alt+?**: ayuda.
+- **Ctrl+Shift+↑/↓** / **Alt+↑/↓** / **PgUp/PgDn**: navegar prompts y scroll dentro de pi · **Shift+Enter**: salto de línea.
 - **Esc Esc** (dos Escape seguidos): salir del terminal y devolver el foco a la **Lista**.
 - **Ctrl+P**: abre la paleta de comandos también desde el terminal.
 
 ## Ventanas y navegación
-- **1..9** o clic en el dock: cambiar de escritorio (`Hoy`, `Correo`, `AFAM`, `BTEB`, `Aperto`, `Tareas`, `Espina`, `Dev`, `Brain`).
+- **0..9** o clic en el dock/barra lateral: cambiar de escritorio (`0:Noticias`, `1:Hoy`, `2:Correo`, `3:AFAM`, `4:BTEB`, `5:Aperto`, `6:Tareas`, `7:Espina`, `8:Dev`, `9:Brain`).
 - **Tab / h / l** o clic en ventana: ciclar foco entre **Lista**, **Detalle** y **Terminal pi**.
 - **j / k / ↑ / ↓**: mover selección o desplazar detalle.
 - **z**: zoom del panel con foco (en el terminal pi usa **Alt+Z**).
@@ -1313,19 +1360,24 @@ HELP_MARKDOWN = """
 - **/**: filtrar la vista por texto · **Ctrl+U**: limpiar búsqueda.
 - **Ctrl+P / Espacio / : / M**: abrir la paleta de comandos difusa (ES/EN).
 
+## Espacios de proyecto y filtros (`f`)
+- **0:Noticias**: resumen de hoy, estado de ambos correos (Gmail + BTEB), análisis de ayer por proyecto y hallazgos de `ragu` & embeddings (`f`: Todo / Ayer / Proyectos / Correo / ragu).
+- **2:Correo**: muestra ambos buzones (`Gmail` y `BTEB` en ámbar) con fecha exacta y estado de sincronización.
+- **3:AFAM · 4:BTEB · 5:Aperto**: unifican **Tareas + Correo + Radar** (y **Johann** en BTEB) con cortafuegos estricto (`f` filtra por subtipo).
+
 ## Acciones sobre la fila seleccionada
 - **Enter / o**: abrir enlace en navegador o archivo en visor flotante Rex (`ho view`).
 - **y**: copiar URL · **s**: destacar ★ · **d**: descartar · **x**: marcar hecho / respondido.
 - **a**: anotar (append-only en Tareas/Hoy/Brain) · **n**: nueva tarea · **e**: editar / marcar aplicado.
-- **w**: aparcar en *En espera* (o reabrir en Tareas) · **c**: clasificar proyecto (BTEB · Aperto · ambos · sector).
+- **w**: pendiente / en espera (si esperas a alguien, se reabre sola cuando llega su correo; si ya está en espera, reabre) · **c**: clasificar proyecto (BTEB · Aperto · ambos · sector).
 - **P**: foco global de proyecto (`Todos → BTEB → Aperto`).
 - **f / t / v**: filtro · orden · mostrar descartados / en espera.
 - **r**: recargar vista · **U**: deshacer último cambio · **u**: actualización en segundo plano.
-- **p**: abrir pi en el terminal inferior · **Alt+P**: pi en ventana flotante (RPC) · **i**: ocultar/mostrar terminal pi.
+- **p**: abrir pi en el terminal inferior con el contexto y las notas de la tarea · **Alt+P**: pi en ventana flotante (RPC) · **i**: ocultar/mostrar terminal pi.
 
 ## Herramientas y ventanas flotantes
 - **N**: Boletín Matutino · **D**: Autodiagnóstico Doctor · **C**: Chat de Oficina.
-- **F**: Buscar documentos (Paperless/AFAM) · **K**: Bóveda Gmail 15 años.
+- **F**: Buscar documentos (`ragu` multimodal + Paperless/AFAM) · **K**: Bóveda Gmail 15 años.
 - **S**: sincronizar Espina · **Y**: snapshot git repos.
 - **?**: esta ayuda · **q**: salir de `ho tui`.
 

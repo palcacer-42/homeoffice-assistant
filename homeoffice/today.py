@@ -183,8 +183,14 @@ def parse_todo(path: Path) -> dict[str, Any]:
             sections[current].append(line.strip())
 
     decisions = [
-        l for sec_name in ("Decisiones para Alex", "Entscheidungen für Alex")
-        for l in sections.get(sec_name, [])
+        l for sec_name, sec_lines in sections.items()
+        if sec_name.strip().lower().startswith((
+            "decisiones para",
+            "decisiones",
+            "entscheidungen für",
+            "decisions",
+        ))
+        for l in sec_lines
         if l.strip() not in (
             "- — nichts offen —", "— nichts offen —",
             "- — nada abierto —", "— nada abierto —",
@@ -334,6 +340,6 @@ def render_report(page: dict[str, Any]) -> str:
         out.extend(f"  {l.lstrip('- ').strip()}" for l in page["waiting"])
     if page["decisions"]:
         out.append("")
-        out.append("Decisiones para Alex:")
+        out.append("Decisiones abiertas:")
         out.extend(f"  {l.lstrip('- ').strip()}" for l in page["decisions"])
     return "\n".join(out) + "\n"

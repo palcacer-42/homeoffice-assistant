@@ -53,6 +53,10 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
             "- [ ] Confirmar concierto Potsdam\n",
             encoding="utf-8",
         )
+        (self.brain / "NOTES" / "01-fleet" / "ragu-night-2026-12-14.md").write_text(
+            "# ragu-night — 2026-12-14\n\n- mirrored tree: `/tmp/ragu` (100 files)\n- documents in the index: **80** · page-1 proposals: **12**\n",
+            encoding="utf-8",
+        )
 
         self.db_path = self.root / "homeoffice.db"
         self.office_db_path = self.root / "office.db"
@@ -104,6 +108,7 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 "rule_priority": "urgent",
             })
             self.task_id = db.add_task("Preparar dosier", project="Aperto", due_date="2026-12-20")
+            self.bteb_task_id = db.add_task("Contactar Weimar BTEB", project="BTEB", due_date="2026-12-21")
 
         conn = odb.connect(str(self.office_db_path))
         try:
@@ -134,14 +139,24 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(120, 36)) as pilot:
                 await asyncio.wait_for(app._ready_event.wait(), timeout=5.0)
                 await pilot.pause(0.05)
+                self.assertEqual(app.tab, "news")
+                self.assertGreaterEqual(len(app.view_rows["news"]), 4)
+
+                # Switch tabs via 0..9 and dock click
+                await pilot.press("1")
+                await pilot.pause(0.08)
                 self.assertEqual(app.tab, "today")
                 self.assertEqual(len(app.view_rows["today"]), 1)
 
-                # Switch tabs via 1..9 and dock click
                 await pilot.press("4")
                 await pilot.pause(0.1)
                 self.assertEqual(app.tab, "bteb")
-                self.assertEqual(len(app.view_rows["bteb"]), 1)
+                bteb_kinds = {r.get("_row_kind") for r in app.view_rows["bteb"]}
+                self.assertIn("task", bteb_kinds)
+                self.assertIn("shared", bteb_kinds)
+                self.assertIn("radar", bteb_kinds)
+                # Hard firewall: Aperto task must never appear in BTEB tab
+                self.assertFalse(any(r.get("title") == "Preparar dosier" for r in app.view_rows["bteb"]))
 
                 await pilot.click("#rail-tab-tasks")
                 await pilot.pause(0.1)
@@ -159,13 +174,13 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(dock.virtual_size.width, dock.region.width)
                 self.assertLessEqual(tbl.virtual_size.width, tbl.region.width)
                 self.assertLessEqual(rail.virtual_size.width, rail.region.width)
-                for tname in ("today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
+                for tname in ("news", "today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
                     btn = app.query_one(f"#rail-tab-{tname}")
                     self.assertGreater(btn.region.height, 0)
                     self.assertGreaterEqual(btn.region.y, rail.region.y)
                     self.assertLess(btn.region.y, rail.region.y + rail.region.height)
                 # Rail count text must be visible on tasks row
-                self.assertIn("1", str(app.query_one("#rail-tab-tasks").render()))
+                self.assertIn("2", str(app.query_one("#rail-tab-tasks").render()))
 
                 # Clicking an ActionChip triggers NoteModal on tasks
                 await pilot.click("#act-note")
@@ -243,7 +258,16 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.05)
                 self.assertEqual(app.tab, "bteb")
 
-                # Star + Undo on BTEB
+                # Select the radar row on BTEB (tasks & shared items precede radar)
+                await pilot.press("f")
+                await pilot.press("f")
+                await pilot.press("f")
+                await pilot.press("f")
+                await pilot.pause(0.1)
+                self.assertEqual(app.ws_filt("bteb"), "radar")
+                self.assertEqual(app.view_rows["bteb"][0]["_row_kind"], "radar")
+
+                # Star + Undo on BTEB radar row
                 await pilot.press("s")
                 await pilot.pause(0.2)
                 self.assertEqual(app.view_rows["bteb"][0]["user_state"], "starred")
@@ -283,6 +307,29 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                     any("Nota Pilot" in n["body"] for lst in notes_map.values() for n in lst)
                 )
 
+                # Task workflow: four explicit verbs stay visible on task rows.
+                for bid, label in (
+                    ("act-done", "Hecho"),
+                    ("act-wait", "Pendiente"),
+                    ("act-note", "Notas"),
+                    ("act-pi", "Agente"),
+                ):
+                    chip = app.query_one(f"#{bid}")
+                    self.assertFalse(chip.has_class("hidden-chip"), bid)
+                    self.assertIn(label, str(chip.render()), bid)
+
+                # Agent context carries the task's append-only notes.
+                with_notes = app._row_with_task_notes(app.current_row())
+                self.assertTrue(any("Nota Pilot" in n["body"] for n in with_notes.get("task_notes") or []))
+
+                # Pendiente opens the compact modal (Micha / date).
+                await pilot.press("w")
+                await pilot.pause(0.1)
+                self.assertEqual(type(app.screen).__name__, "WaitModal")
+                self.assertIn("PENDIENTE", str(app.screen.query_one("#wait-win").border_title))
+                await pilot.press("escape")
+                await pilot.pause(0.1)
+
     async def test_responsive_narrow_and_stacked_layouts(self) -> None:
         app = HomeOfficeModernApp(api_url=self.api_url)
         with mock.patch("homeoffice.web.check_muscle", return_value={"muscle_online": False}):
@@ -294,7 +341,7 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 topbar = app.query_one("#topbar")
                 self.assertTrue(compact.has_class("visible"))
                 self.assertLessEqual(compact.region.x + compact.region.width, topbar.region.width)
-                for tname in ("today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
+                for tname in ("news", "today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
                     self.assertGreater(app.query_one(f"#compact-tab-{tname}").region.width, 0)
 
                 await pilot.click("#compact-tab-tasks")

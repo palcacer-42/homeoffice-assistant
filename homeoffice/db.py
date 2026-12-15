@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -100,6 +102,14 @@ def utc_now() -> str:
 def make_uid(source: str, external_id: str | None, url: str) -> str:
     key = f"{source}::{external_id or url}".encode("utf-8")
     return hashlib.sha256(key).hexdigest()[:24]
+
+
+def _match_norm(text: Any) -> str:
+    """Lowercase, accent-folded token text for Waiting-For ↔ mail matching."""
+    raw = str(text or "").replace("ß", "ss")
+    raw = unicodedata.normalize("NFKD", raw)
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
 
 
 class Database:
@@ -663,6 +673,64 @@ class Database:
         if ok:
             self._mirror_task(int(task_id))
         return ok
+
+    def reactivate_waiting_tasks_for_mail(
+        self,
+        *,
+        sender: str = "",
+        subject: str = "",
+        url: str = "",
+        received_at: str = "",
+    ) -> list[dict[str, Any]]:
+        """Reopen Waiting-For tasks whose `waiting_on` matches an incoming mail.
+
+        Never completes a task: it moves `waiting` → `open`, clears `waiting_on`
+        and appends a task note with the reply metadata so the human/agent can
+        evaluate the answer. Matching is accent/case-insensitive on the sender
+        and subject; tasks without `waiting_on` are never touched.
+        """
+        hay = _match_norm(f"{sender or ''} {subject or ''}")
+        if not hay:
+            return []
+        rows = self.conn.execute(
+            "SELECT * FROM office_tasks WHERE status = 'waiting' AND trim(waiting_on) != '' ORDER BY id"
+        ).fetchall()
+        matched: list[dict[str, Any]] = []
+        marker = (url or subject or "").strip()[:90]
+        now = utc_now()
+        for row in rows:
+            needle = _match_norm(row["waiting_on"])
+            if len(needle) < 3 or needle not in hay:
+                continue
+            tid = int(row["id"])
+            if marker:
+                duplicate = self.conn.execute(
+                    "SELECT 1 FROM task_notes WHERE task_id = ? AND body LIKE ? LIMIT 1",
+                    (tid, f"%{marker}%"),
+                ).fetchone()
+                if duplicate:
+                    continue
+            who = str(row["waiting_on"] or "").strip()
+            self.conn.execute(
+                "UPDATE office_tasks SET status = 'open', waiting_on = '', updated_at = ? WHERE id = ?",
+                (now, tid),
+            )
+            note = f"Respuesta recibida de {who}: {str(subject or '').strip() or '(sin asunto)'}"
+            if received_at:
+                note += f" · {str(received_at)[:10]}"
+            if url:
+                note += f" · {url}"
+            note = note[:4000]
+            self.conn.execute(
+                "INSERT INTO task_notes (task_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+                (tid, "ho·mail", note, now),
+            )
+            matched.append({"id": tid, "title": row["title"], "waiting_on": who, "note": note})
+        if matched:
+            self.conn.commit()
+            for item in matched:
+                self._mirror_task(int(item["id"]))
+        return matched
 
     def log_run(self, command: str, started_at: str, muscle_used: str, stats: dict[str, Any]) -> None:
         self.conn.execute(

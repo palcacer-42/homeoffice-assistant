@@ -57,20 +57,72 @@ def _read_open_brain_tasks(brain_shared: str, max_items: int = 12) -> list[str]:
     return found
 
 
-def _read_agency_todo_highlights(brain_shared: str, max_items: int = 8) -> list[str]:
+def read_bteb_shared_todos(brain_shared: str) -> list[dict[str, str]]:
+    """Read structured BTEB shared action items (Johann / Agentur / Gemeinsam)."""
     if not brain_shared:
         return []
-    f = Path(brain_shared) / "PROJECTS/ManagementAgency-Anna-Todo.md"
-    if not f.is_file():
-        return []
-    found: list[str] = []
-    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"^\s*[-*]\s+\[( |~)\]\s+(.+)$", line)
-        if m:
-            found.append(m.group(2).strip()[:120])
-            if len(found) >= max_items:
-                break
-    return found
+    root = Path(brain_shared)
+    shared_doc = root / "PROJECTS/ManagementAgency-Todo-Shared.md"
+    items: list[dict[str, str]] = []
+    if shared_doc.is_file():
+        owner = ""
+        for raw in shared_doc.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if line.startswith("## "):
+                sec = line[3:].strip().lower()
+                if sec.startswith("johann"):
+                    owner = "Johann"
+                elif sec.startswith("agentur"):
+                    owner = "Agentur"
+                elif sec.startswith("gemeinsam"):
+                    owner = "Gemeinsam"
+                else:
+                    owner = ""
+                continue
+            if not owner:
+                continue
+            m = re.match(r"^\d+\.\s+\*\*([A-Z]-\d+)\*\*\s+(.+)$", line)
+            if m:
+                code, rest = m.group(1), m.group(2).strip()
+                parts = [p.strip() for p in rest.rsplit("—", 1)]
+                title = parts[0]
+                due = parts[1] if len(parts) > 1 else ""
+                items.append({
+                    "id": code,
+                    "owner": owner,
+                    "title": title[:140],
+                    "due": due[:40],
+                    "source": "PROJECTS/ManagementAgency-Todo-Shared.md",
+                })
+        if items:
+            return items
+
+    for fname in ("PROJECTS/ManagementAgency-Johann-Todo.md", "PROJECTS/ManagementAgency-Anna-Todo.md"):
+        f = root / fname
+        if not f.is_file():
+            continue
+        for idx, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            m = re.match(r"^\s*[-*]\s+\[( |~)\]\s+(.+)$", line)
+            if m:
+                items.append({
+                    "id": f"J-{idx:02d}",
+                    "owner": "Johann",
+                    "title": m.group(2).strip()[:140],
+                    "due": "",
+                    "source": fname,
+                })
+        if items:
+            return items
+    return items
+
+
+def _read_agency_todo_highlights(brain_shared: str, max_items: int = 8) -> list[str]:
+    rows = read_bteb_shared_todos(brain_shared)
+    out: list[str] = []
+    for r in rows[:max_items]:
+        tail = f" ({r['due']})" if r.get("due") else ""
+        out.append(f"[{r['owner']} · {r['id']}] {r['title']}{tail}"[:130])
+    return out
 
 
 def _render_item_md(it: dict[str, Any]) -> str:

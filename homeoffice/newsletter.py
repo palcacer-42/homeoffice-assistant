@@ -17,17 +17,17 @@ from pathlib import Path
 from typing import Any
 
 from .contacts import load_summary as load_contacts_summary
+from . import mail as mailmod
 from .notify import write_markdown
+from .overview import (
+    CATEGORY_ORDER,
+    analyze_recent_work,
+    categorize_text as _categorize_text,
+    collect_project_states,
+    collect_ragu_intel,
+)
 
 WEEKDAYS = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
-CATEGORY_ORDER = (
-    "HomeOffice / Dev",
-    "AFAM y Academia",
-    "BTEB (Aislado)",
-    "Aperto Artists",
-    "Infraestructura / HomeCloud",
-    "Personal / General",
-)
 
 
 # ── helpers markdown ──────────────────────────────────────────────────────────
@@ -84,25 +84,14 @@ def _de_md(line: str) -> str:
 def _clean_todo_line(raw: str) -> str:
     s = _de_md(raw)
     s = re.sub(r"^-\s*\[[ xX]\]\s*", "", s).strip()
+    s = s.replace("/media/naranja/Antigravity_Brain/SHARED/", "SHARED/")
     s = s.replace("/srv/homeoffice/Antigravity_Brain/SHARED/", "SHARED/")
     s = s.replace("APPROVAL NEEDED: yes", "APROBACIÓN: sí")
     s = s.replace("APPROVAL NEEDED: no", "APROBACIÓN: no")
     return _short(s, 170)
 
 
-def _categorize_text(text: str, project_hint: str = "") -> str:
-    low = f"{project_hint} {text}".lower()
-    if "bteb" in low or "anna" in low or "beispiel" in low or "managementagency" in low:
-        return "BTEB (Aislado)"
-    if "aperto" in low or "bologna" in low or "insula" in low or "rema" in low or "nathan" in low:
-        return "Aperto Artists"
-    if "afam" in low or "latina" in low or "venezia" in low or "punteggio" in low or "conservator" in low:
-        return "AFAM y Academia"
-    if any(k in low for k in ("homecloud", "nextcloud", "syncthing", "paperless", "immich", "nixos", "usb", "hdd", "ragu")):
-        return "Infraestructura / HomeCloud"
-    if any(k in low for k in ("homeoffice", "ho ", "office", "spine", "tui", "keep-watch", "mail", "postfach", "morgenpost", "boletín", "gws", "rex", "dev")):
-        return "HomeOffice / Dev"
-    return "Personal / General"
+# `_categorize_text` imported from `.overview` above.
 
 
 # ── lectores de fuentes ───────────────────────────────────────────────────────
@@ -318,28 +307,30 @@ def _parse_mail(path: Path) -> dict[str, Any] | None:
         for ln in _bullets(_section(md, *names)):
             if ln.startswith(("- —", "- …")):
                 continue
-            items.append(_de_md(ln)[2:][:130])
+            items.append(_scrub_emails(_de_md(ln)[2:])[:130])
             if len(items) >= limit:
                 break
         return items
 
     return {
         "counts": counts,
-        "deadlines": _get_list("Plazos", "Fristen", limit=4),
-        "events": _get_list("Citas / Eventos", "Terminiert / Termine", limit=4),
-        "answers": _get_list("Requiere respuesta", "Antwort nötig", limit=7),
+        "deadlines": _get_list("Plazos", "Fristen", limit=5),
+        "events": _get_list("Citas / Eventos", "Terminiert / Termine", "Termine / Veranstaltungen", limit=5),
+        "answers": _get_list("Requiere respuesta", "Antwort nötig", "Erfordert Antwort", limit=8),
         "waiting": _get_list("Esperando respuesta", "Wartet auf Antwort", limit=5),
+        "sent_recent": _get_list("Respondidos recientemente", limit=6),
         "info": _get_list("Para información", "Zur Kenntnis", limit=6),
         "path": path.name,
     }
 
 
-def _latest_mail(mail_dir: Path, day: date) -> dict[str, Any] | None:
-    exact = mail_dir / f"MAIL-{day.isoformat()}.md"
+def _latest_mail(mail_dir: Path, day: date, pattern: str = "MAIL-[0-9]*.md") -> dict[str, Any] | None:
+    prefix = "MAIL-BTEB-" if "BTEB" in pattern else "MAIL-"
+    exact = mail_dir / f"{prefix}{day.isoformat()}.md"
     got = _parse_mail(exact)
     if got:
         return got
-    candidates = sorted(mail_dir.glob("MAIL-*.md")) if mail_dir.is_dir() else []
+    candidates = sorted(mail_dir.glob(pattern)) if mail_dir.is_dir() else []
     return _parse_mail(candidates[-1]) if candidates else None
 
 
@@ -629,9 +620,10 @@ def _cooling_annotations(db: Any, day: date, *, oldest: int = 7, newest: int = 2
 def _mail_bits(mail: dict[str, Any]) -> list[str]:
     c = mail.get("counts") or {}
     metric_keys = [
-        (("Requiere respuesta", "Antwort nötig"), "requieren respuesta"),
-        (("Citas / Eventos", "Terminiert / Termine"), "citas"),
+        (("Requiere respuesta", "Antwort nötig", "Erfordert Antwort / Entscheidung"), "requieren respuesta"),
+        (("Citas / Eventos", "Terminiert / Termine", "Termine / Veranstaltungen"), "citas"),
         (("Esperando respuesta", "Wartet auf Antwort"), "esperando respuesta"),
+        (("Respondidos recientemente — nuestro envío", "Respondidos recientemente"), "respondidos"),
         (("Para información", "Zur Kenntnis"), "para información"),
         (("Plazos", "Fristen"), "con plazo"),
     ]
@@ -664,8 +656,13 @@ def build_newsletter(
     today_md = _read(office / f"TODO-{day.isoformat()}.md")
     prev_md = _read(office / f"TODO-{prev.isoformat()}.md")
     shift_log = _read(office / "SHIFT-LOG.md")
-    mail = _latest_mail(out_dir / "mail", day)
+    mail = _latest_mail(out_dir / "mail", day, "MAIL-[0-9]*.md")
+    mail_bteb = _latest_mail(out_dir / "mail", day, "MAIL-BTEB-*.md")
+    mstatus = mailmod.mail_status(cfg, db)
     contacts_sum = load_contacts_summary(cfg)
+    recent_work = analyze_recent_work(shared_dir, db, day)
+    ragu_intel = collect_ragu_intel(shared_dir, cfg)
+    proj_states = collect_project_states(shared_dir, db, cfg, mstatus)
 
     todo_open = _checkbox(today_md.splitlines(), " ")
     todo_done_today = _checkbox(today_md.splitlines(), "x")
@@ -673,7 +670,7 @@ def build_newsletter(
 
     decisions = [
         _de_md(b).lstrip("- ").strip()
-        for b in _bullets(_section(today_md, "Decisiones para Alex", "Entscheidungen für Alex"))
+        for b in _bullets(_section(today_md, "Decisiones para", "Decisiones", "Entscheidungen für", "Decisions"))
         if not any(ph in b for ph in ("nichts offen", "nada abierto"))
     ]
     def _words(text: str) -> set[str]:
@@ -695,40 +692,9 @@ def build_newsletter(
         if not any(ph in b for ph in ("nichts geparkt", "nada aparcado"))
     ]
 
-    # Actividad de ayer agrupada por categorías
-    by_cat: dict[str, list[str]] = {c: [] for c in CATEGORY_ORDER}
-    seen_entries: set[str] = set()
-
-    def _add_cat(cat: str, msg: str) -> None:
-        key = msg.lower()[:65]
-        if key in seen_entries:
-            return
-        seen_entries.add(key)
-        by_cat.setdefault(cat, []).append(msg)
-
-    for proj, title in _done_tasks(db, prev):
-        _add_cat(_categorize_text(title, proj), f"`ho task done` → [{proj}] {_short(title, 110)}")
-    for x in _checkbox(prev_md.splitlines(), "x"):
-        clean = _headline(x)
-        _add_cat(_categorize_text(clean, str(x)), clean)
-    for x in _bullets(_section(prev_md, "Registro", "Verlauf")):
-        if not x.startswith("- —") and "✓" not in x:
-            clean = _short(_de_md(x)[2:].strip(), 130)
-            _add_cat(_categorize_text(clean), clean)
-    for cat, headline in _project_logs_for_day(shared_dir, prev):
-        _add_cat(cat, headline)
-    for cat, note_line in _notes_for_day(shared_dir, prev):
-        _add_cat(cat, note_line)
-    # Notas de la madrugada (el boletín se genera a las 07:30: el trabajo nocturno
-    # — ragu-night, tareas automáticas — ya tiene fecha de *hoy* y si no se mira
-    # aquí no aparecería hasta mañana).
-    for cat, note_line in _notes_for_day(shared_dir, day):
-        _add_cat(cat, f"{note_line} _(esta madrugada)_")
-
     shifts_prev = _shift_summary(shift_log, prev)
     deadlines_acad = _deadlines(briefing, desk_filter="academic", limit=6)
     deadlines_ag = _deadlines(briefing, desk_filter="agency", limit=6)
-    radar_desks = _radar_by_desk(briefing)
     dev_lines = _dev_summary(out_dir)
 
     tasks = _task_lines(db, day)
@@ -737,20 +703,33 @@ def build_newsletter(
     radar, radar_dropped, radar_dropped_total = _radar_newspaper(db, day)
     radar_total = sum(len(v) for v in radar.values())
     mail_bits = _mail_bits(mail) if mail else []
+    bteb_bits = _mail_bits(mail_bteb) if mail_bteb else []
     next_deadlines = sorted(
         {d for d in deadlines_acad + deadlines_ag},
         key=lambda s: _days_until(s.rsplit(" — ", 1)[-1].split(" ")[0], day) or 999,
     )
 
+    def _fresh_tag(info: dict[str, Any]) -> str:
+        if not info.get("present"):
+            return "sin digest"
+        ts = info.get("generated_at") or info.get("generated") or "?"
+        age = info.get("age_minutes")
+        stale = " · ⚠️ desactualizado" if info.get("stale") else ""
+        age_s = f" (hace {age}m)" if isinstance(age, int) else ""
+        return f"sync {ts}{age_s}{stale}"
+
+    owner = (str((cfg.get("profile") or {}).get("owner") or "Pedro").strip().split() or ["Pedro"])[0]
     weekday = WEEKDAYS[day.weekday()]
     lines: list[str] = [
         f"# Boletín Matutino HomeOffice — {weekday}, {day.strftime('%d.%m.%Y')}",
         "",
-        f"_Generado {day.isoformat()} en la Pi · determinista (sin IA) · "
-        f"Briefing + TODO + Correo + Radar de fuentes + Bóveda 15 años_",
+        f"_Generado {day.isoformat()} · determinista (sin IA) · "
+        f"Agenda + Correo (Gmail & BTEB) + Análisis por Proyecto + ragu + Radar_",
         "",
         "## 0. En un vistazo",
     ]
+    gm_info = mstatus.get("gmail") or {}
+    bt_info = mstatus.get("bteb") or {}
     glance = [
         f"**Tareas:** {_n(len(tasks['overdue']), 'vencida', 'vencidas')} · "
         f"{_n(len(tasks['week']), 'esta semana', 'esta semana')} · "
@@ -759,10 +738,29 @@ def build_newsletter(
     ]
     if fresh_notes:
         glance.append(f"**Anotaciones:** {_n(len(fresh_notes), 'nueva tuya', 'nuevas tuyas')} (ayer/hoy)")
-    if mail:
-        glance.append("**Correo:** " + (" · ".join(mail_bits) if mail_bits else "sin correos accionables"))
-    else:
-        glance.append("**Correo:** sin digest hoy")
+    gm_lbl = " · ".join(mail_bits) if mail_bits else "sin correos accionables"
+    if gm_info.get("unread"):
+        gm_lbl = f"**{gm_info['unread']} sin leer** · {gm_lbl}"
+    glance.append(f"**Correo Gmail:** {gm_lbl} _({_fresh_tag(gm_info)})_")
+    bt_lbl = " · ".join(bteb_bits) if bteb_bits else ("sin digest BTEB" if not mail_bteb else "sin pendientes")
+    glance.append(f"**Correo BTEB (Postfach):** {bt_lbl} _({_fresh_tag(bt_info)})_")
+    if recent_work["total_items"]:
+        glance.append(
+            f"**Ayer y madrugada:** {recent_work['total_items']} avances en {recent_work['active_categories']} proyectos"
+        )
+    bteb_st = proj_states.get("bteb") or {}
+    bt_shared_n = len(bteb_st.get("shared_todos") or [])
+    glance.append(
+        f"**BTEB estado:** {len(bteb_st.get('open_tasks') or [])} tareas abiertas · "
+        f"{bt_shared_n} ítems compartidos con Johann · {bteb_st.get('radar_count', 0)} radar"
+    )
+    if ragu_intel.get("present"):
+        v = ragu_intel.get("verdicts") or {}
+        glance.append(
+            f"**ragu & Embeddings:** {ragu_intel.get('docs_indexed', 0)} docs · "
+            f"{ragu_intel.get('pages_indexed', 0)} pág · {ragu_intel.get('proposals_total', 0)} propuestas "
+            f"(review: {v.get('yes', 0)} sí / {v.get('partial', 0)} parcial / {v.get('no', 0)} no)"
+        )
     glance.append(
         f"**Radar:** {radar_total} noticias abiertas · {radar_dropped_total} descartadas por ruido"
     )
@@ -806,8 +804,8 @@ def build_newsletter(
         lines.append("### En espera (`Waiting-For`)")
         lines += (tasks["waiting"] or [f"- {_short(x, 140)}" for x in waiting])[:6]
     if decisions:
-        lines.append("### Decisiones para Alex")
-        lines += [f"- **{d}**" if not d.startswith("[") else f"- {d}" for d in decisions[:8]]
+        lines.append(f"### Decisiones para {owner}")
+        lines += [f"- **{d}**" if not d.startswith("[") else f"- {d}" for d in decisions[:10]]
     if fresh_notes:
         lines.append("### Anotaciones tuyas — ayer y hoy (`ho task note`)")
         lines += fresh_notes
@@ -833,23 +831,24 @@ def build_newsletter(
     if not any((todo_today, tasks["overdue"], tasks["week"], tasks["later"], tasks["waiting"])):
         lines.append("- — sin tareas abiertas —")
 
-    # 2 ── correo
-    lines += ["", "## 2. Correo — lo que llegó (solo lectura)"]
+    # 2 ── correo dual (Gmail + BTEB)
+    lines += ["", "## 2. Correo — Gmail y BTEB (solo lectura)"]
+    lines.append(f"### 2a. Gmail personal/agencia (`HOMEOFFICE/mail/{(mail or {}).get('path') or 'sin digest'}` · {_fresh_tag(gm_info)})")
     if mail:
-        lines.append(f"_`HOMEOFFICE/mail/{mail['path']}` · nada enviado, etiquetado ni archivado_")
         if mail_bits:
-            lines.append(f"- **Resumen:** {' · '.join(mail_bits)}")
+            lines.append(f"- **Resumen:** {' · '.join(mail_bits)}" + (f" · **{gm_info['unread']} sin leer**" if gm_info.get("unread") else ""))
         sections = (
-            ("Requiere tu respuesta", mail.get("answers") or [], 7),
-            ("Citas y eventos", mail.get("events") or [], 4),
+            ("Requiere tu respuesta", mail.get("answers") or [], 8),
+            ("Citas y eventos", mail.get("events") or [], 5),
             ("Esperando respuesta", mail.get("waiting") or [], 5),
+            ("Respondidos recientemente (tú respondiste)", mail.get("sent_recent") or [], 5),
             ("Plazos detectados en el correo", mail.get("deadlines") or [], 4),
             ("Para información", mail.get("info") or [], 6),
         )
         for title, rows, cap in sections:
             if not rows:
                 continue
-            lines.append(f"### {title} ({len(rows)})")
+            lines.append(f"#### {title} ({len(rows)})")
             lines += [
                 f"- {_scrub_emails(re.sub(r'\s·\s+a\s+\S+@\S+', '', str(x)))}" for x in rows[:cap]
             ]
@@ -860,7 +859,24 @@ def build_newsletter(
         if noise:
             lines.append(f"- Ruido filtrado: {noise} mensajes automáticos/newsletters")
     else:
-        lines.append("- _sin digest de correo disponible hoy_")
+        lines.append("- _sin digest de correo Gmail disponible hoy_")
+
+    lines.append(f"### 2b. BTEB Postfach aislado (`HOMEOFFICE/mail/{(mail_bteb or {}).get('path') or 'sin digest'}` · {_fresh_tag(bt_info)})")
+    if mail_bteb:
+        if bteb_bits:
+            lines.append(f"- **Stand (DE):** {' · '.join(bteb_bits)}")
+        for title, rows, cap in (
+            ("Erfordert Antwort / Entscheidung", mail_bteb.get("answers") or [], 8),
+            ("Fristen", mail_bteb.get("deadlines") or [], 5),
+            ("Termine / Veranstaltungen", mail_bteb.get("events") or [], 5),
+            ("Zur Kenntnis", mail_bteb.get("info") or [], 4),
+        ):
+            if not rows:
+                continue
+            lines.append(f"#### {title} ({len(rows)})")
+            lines += [f"- {_scrub_emails(str(x))}" for x in rows[:cap]]
+    else:
+        lines.append("- _sin digest BTEB disponible todavía_")
 
     # 3 ── el periódico
     lines += [
@@ -885,34 +901,90 @@ def build_newsletter(
     else:
         lines.append("- — las fuentes no trajeron nada nuevo —")
 
-    # 3b ── seguimiento AFAM Liuto (archivo editorial en office/AFAM-LIUTO.md)
-    afam_liuto = _afam_liuto_digest(out_dir)
-    if afam_liuto:
-        lines += ["", "## 3b. AFAM023 Liuto — seguimiento", ""]
-        lines += afam_liuto
-
-    # 4 ── panorama
-    lines += ["", "## 4. Panorama completo"]
-    lines.append("### Plazos y calendario (≤30 días)")
-    if deadlines_acad or deadlines_ag:
-        lines += [f"- [AFAM] {d}" for d in deadlines_acad]
-        lines += [f"- [Agencias] {d}" for d in deadlines_ag]
-    else:
-        lines.append("- — sin plazos en los próximos 30 días —")
-
+    # 4 ── panorama completo: análisis por proyecto, ragu, BTEB/Aperto/AFAM, infra y contactos
+    lines += ["", "## 4. Panorama completo — ayer, ragu y proyectos"]
     lines.append("### Lo que se hizo ayer y esta madrugada")
-    any_yesterday = False
-    for cat in CATEGORY_ORDER:
-        items_cat = by_cat.get(cat) or []
-        if not items_cat:
-            continue
-        any_yesterday = True
-        lines.append(f"#### {cat}")
-        for entry in items_cat[:6]:
-            lines.append(f"- {entry}")
-    if not any_yesterday:
+    if recent_work["total_items"]:
+        for cat in recent_work["order"]:
+            entries = recent_work["by_category"].get(cat) or []
+            if not entries:
+                continue
+            lines.append(f"#### {cat} ({len(entries)})")
+            for ent in entries[:8]:
+                when_tag = f" _({ent['when']})_" if ent.get("when") == "hoy" else ""
+                src_tag = f" · `{ent['source']}`" if ent.get("source") else ""
+                lines.append(f"- **{_scrub_emails(str(ent['headline']))}**{when_tag}{src_tag}")
+                for hl in ent.get("highlights") or []:
+                    lines.append(f"  - {_scrub_emails(str(hl))}")
+    else:
         lines.append("- — sin registros detallados de ayer —")
 
+    # ragu & embeddings
+    lines.append("### ragu & Embeddings — hallazgos y capacidades")
+    if ragu_intel.get("present"):
+        v = ragu_intel.get("verdicts") or {}
+        lines.append(
+            f"- **Índice actual:** {ragu_intel.get('docs_indexed', 0)} documentos · "
+            f"{ragu_intel.get('pages_indexed', 0)} páginas indexadas · "
+            f"{ragu_intel.get('mirrored_files', 0)} archivos espejo · "
+            f"{ragu_intel.get('proposals_total', 0)} propuestas de nombre"
+        )
+        area_bits = []
+        for area, counts in sorted((ragu_intel.get("by_area") or {}).items()):
+            area_bits.append(
+                f"{area}: {counts.get('yes', 0)} sí / {counts.get('partial', 0)} parcial / {counts.get('no', 0)} no"
+            )
+        lines.append(
+            f"- **Review sheet (`{ragu_intel.get('docs_read', 0)}` leídos):** "
+            f"{v.get('yes', 0)} sí · {v.get('partial', 0)} parcial · {v.get('no', 0)} no"
+            + (f" ({' · '.join(area_bits)})" if area_bits else "")
+        )
+        for cap in ragu_intel.get("capabilities") or []:
+            lines.append(f"- {cap}")
+        if ragu_intel.get("sample_yes"):
+            lines.append(f"- **Ejemplos verificados (`yes`):** {' · '.join(ragu_intel['sample_yes'][:4])}")
+        if ragu_intel.get("open_decisions"):
+            lines.append(f"- **Decisiones abiertas ragu:** {' | '.join(ragu_intel['open_decisions'][:3])}")
+    else:
+        lines.append("- — sin notas de ragu registradas aún —")
+
+    # estado por proyecto (BTEB / Aperto / AFAM)
+    lines.append("### Estado por Proyecto — BTEB · Aperto · AFAM")
+    bteb_open = bteb_st.get("open_tasks") or []
+    bteb_shared = bteb_st.get("shared_todos") or []
+    bteb_sc = bteb_st.get("shared_counts") or {}
+    lines.append(
+        f"#### BTEB (Aislado) — {len(bteb_open)} tareas ({bteb_st.get('overdue_count', 0)} vencidas) · "
+        f"{len(bteb_shared)} compartidas (`Johann:{bteb_sc.get('Johann', 0)}`, `Agentur:{bteb_sc.get('Agentur', 0)}`, `Gemeinsam:{bteb_sc.get('Gemeinsam', 0)}`) · "
+        f"{bteb_st.get('mail_count', 0)} correos · {bteb_st.get('radar_count', 0)} radar"
+    )
+    for t in bteb_open[:6]:
+        due_s = f" — {_due_label(t['due_date'], day)}" if t.get("due_date") else ""
+        lines.append(f"- T#{t['id']} {t['title']}{due_s}")
+    for s in bteb_shared[:5]:
+        due_s = f" ({s['due']})" if s.get("due") else ""
+        lines.append(f"- [{s['owner']} · {s['id']}] {s['title']}{due_s}")
+
+    aperto_st = proj_states.get("aperto") or {}
+    aperto_open = aperto_st.get("open_tasks") or []
+    lines.append(
+        f"#### Aperto Artists — {len(aperto_open)} tareas ({aperto_st.get('overdue_count', 0)} vencidas) · "
+        f"{aperto_st.get('mail_count', 0)} correos · {aperto_st.get('radar_count', 0)} radar"
+    )
+    for t in aperto_open[:6]:
+        due_s = f" — {_due_label(t['due_date'], day)}" if t.get("due_date") else ""
+        lines.append(f"- T#{t['id']} {t['title']}{due_s}")
+
+    # seguimiento AFAM Liuto (archivo editorial en office/AFAM-LIUTO.md)
+    afam_liuto = _afam_liuto_digest(out_dir)
+    if afam_liuto:
+        lines += ["", "### AFAM023 Liuto — seguimiento", ""]
+        lines += afam_liuto
+
+    if deadlines_acad or deadlines_ag:
+        lines.append("### Plazos y calendario (≤30 días)")
+        lines += [f"- [AFAM] {d}" for d in deadlines_acad]
+        lines += [f"- [Agencias] {d}" for d in deadlines_ag]
     if dev_lines:
         lines.append("### Desarrollo y salud del servidor")
         lines += [f"- {d}" for d in dev_lines[:5]]
@@ -921,6 +993,10 @@ def build_newsletter(
         b = contacts_sum["buckets"]
         ys = contacts_sum.get("year_span") or {}
         rel = contacts_sum.get("propose_by_relationship") or {}
+        past_hosts = next(
+            (v for k, v in rel.items() if "past host" in str(k).lower()),
+            0,
+        )
         langs_p = ", ".join(f"{k}:{v}" for k, v in (contacts_sum.get("propose_by_lang") or {}).items())
         langs_n = ", ".join(f"{k}:{v}" for k, v in (contacts_sum.get("newsletter_by_lang") or {}).items())
         locs = ", ".join(f"{loc} ({n})" for loc, n in (contacts_sum.get("propose_top_locations") or [])[:5])
@@ -928,7 +1004,7 @@ def build_newsletter(
             f"### Bóveda de contactos (Gmail 15 años · {contacts_sum.get('total_messages_indexed', 0):,} mensajes · "
             f"{ys.get('min_year', '?')}–{ys.get('max_year', '?')} · solo local)",
             f"- **Para proponer (Aperto/AFAM): {b.get('propose', 0)}** — "
-            f"{rel.get('Past Host / Booked Alex', 0)} anfitriones pasados (`A+`), "
+            f"{past_hosts} anfitriones pasados (`A+`), "
             f"{rel.get('Promoter / Curator (Pitched or Inquired)', 0)} promotores/curadores, "
             f"{rel.get('Ensemble Leader / Co-Producer', 0)} directores/ensembles, "
             f"{rel.get('Academic / Conservatory Contact', 0)} académicos",
@@ -951,7 +1027,7 @@ def build_newsletter(
     ]
     md = "\n".join(lines).rstrip() + "\n"
 
-    done_count = sum(len(v) for v in by_cat.values())
+    done_count = recent_work["total_items"]
     result: dict[str, Any] = {
         "date": day.isoformat(),
         "markdown": md,
@@ -963,6 +1039,8 @@ def build_newsletter(
         "done_yesterday": done_count,
         "decisions": len(decisions),
         "mail": (mail or {}).get("path"),
+        "mail_bteb": (mail_bteb or {}).get("path"),
+        "ragu_docs": ragu_intel.get("docs_indexed", 0),
         "contacts_summary": bool(contacts_sum),
     }
     if write:

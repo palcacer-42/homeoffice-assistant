@@ -177,6 +177,7 @@ class TestWebJsonApi(unittest.TestCase):
         self.assertEqual(code, 200)
         assert isinstance(tasks_data, dict)
         self.assertIn(str(tid), tasks_data["notes_map"])
+        self.assertTrue(tasks_data.get("bteb_shared_todos"))
         t_row = next(t for t in tasks_data["open"] if t["id"] == tid)
         self.assertEqual(t_row["project_key"], "bteb")
         self.assertEqual(t_row["targets"][0]["value"], "https://example.org/x")
@@ -248,6 +249,20 @@ class TestWebJsonApi(unittest.TestCase):
         code, ch = self._req("/api/chat/history?thread=office")
         self.assertEqual(code, 200)
         self.assertEqual(len(ch["messages"]), 1)
+
+        code, ov = self._req("/api/overview")
+        self.assertEqual(code, 200)
+        assert isinstance(ov, dict)
+        self.assertIn("mail_status", ov)
+        self.assertIn("yesterday_by_project", ov)
+        self.assertIn("ragu", ov)
+        self.assertIn("projects", ov)
+
+        code, ms = self._req("/api/mail/status")
+        self.assertEqual(code, 200)
+        assert isinstance(ms, dict)
+        self.assertIn("gmail", ms)
+        self.assertIn("bteb", ms)
 
         with mock.patch("homeoffice.web.search_documents", return_value=(True, [{"title": "Contrato.pdf"}], "")):
             code, ds = self._req("/api/docs/search", "POST", {"query": "contrato"})

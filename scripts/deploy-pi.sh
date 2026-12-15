@@ -19,7 +19,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${HOMEOFFICE_PI_HOST:-pi}"
-REMOTE_APP="/srv/homeoffice/app"
+REMOTE_APP="${HOMEOFFICE_PI_APP:-/media/naranja/homeoffice/app}"
 FAST=0
 DRY=""
 FORCE_OVERWRITE=0
@@ -150,9 +150,9 @@ if [ -n "$DRY" ]; then
 fi
 
 say "Remote verification + deploy stamp"
-ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s <<'REMOTE'
+ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s -- "$REMOTE_APP" <<'REMOTE'
 set -euo pipefail
-cd /srv/homeoffice/app
+cd "$1"
 python3 -m compileall -q homeoffice >/dev/null
 python3 - <<'STAMP'
 import hashlib, pathlib

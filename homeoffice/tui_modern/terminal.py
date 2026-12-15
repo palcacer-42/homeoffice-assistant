@@ -66,6 +66,44 @@ _ANSI_COLORS = {
 _DEFAULT_FG = "#cdd6f4"
 _DEFAULT_BG = "#181825"
 
+# Cockpit shortcuts that stay active while the embedded terminal has focus.
+_COCKPIT_ACTIONS = {
+    "alt+z": "action_toggle_zoom",
+    "alt+i": "action_toggle_pi",
+    "alt+w": "action_toggle_quick",
+    "alt+b": "action_toggle_rail",
+    "alt+p": "action_work_with_pi_popup",
+    "alt+question_mark": "action_open_help",
+    "alt+shift+slash": "action_open_help",
+}
+
+# macOS Option composes characters by default (Option+Z -> Ω, Option+I -> ˆ,
+# …). When Rex/Terminal.app sends the composed character instead of an Alt
+# modifier, translate it back to the cockpit chord instead of typing the
+# symbol into pi.
+_MAC_OPTION_COMPOSED = {
+    "Ω": "alt+z",
+    "Ω": "alt+z",
+    "ˆ": "alt+i",
+    "\u0302": "alt+i",
+    "∑": "alt+w",
+    "∫": "alt+b",
+    "π": "alt+p",
+    "¿": "alt+question_mark",
+}
+
+
+def _cockpit_action(key: str, character: str | None = None) -> str | None:
+    """Resolve a Textual key (or macOS Option-composed character) to an action."""
+    for candidate in (key, character):
+        if not candidate:
+            continue
+        canonical = _MAC_OPTION_COMPOSED.get(candidate, candidate)
+        action = _COCKPIT_ACTIONS.get(canonical)
+        if action:
+            return action
+    return None
+
 
 class _TerminalScreen(pyte.Screen):
     """pyte Screen tolerant of the extra `private` margin keyword."""
@@ -399,16 +437,7 @@ class TerminalView(Widget, can_focus=True):
         else:
             self._last_esc = 0.0
         # Cockpit chords that work without leaving terminal focus.
-        cockpit = {
-            "alt+z": "action_toggle_zoom",
-            "alt+i": "action_toggle_pi",
-            "alt+w": "action_toggle_quick",
-            "alt+b": "action_toggle_rail",
-            "alt+p": "action_work_with_pi_popup",
-            "alt+question_mark": "action_open_help",
-            "alt+shift+slash": "action_open_help",
-        }
-        action = cockpit.get(key)
+        action = _cockpit_action(key, getattr(event, "character", None))
         if action:
             event.stop()
             fn = getattr(self.app, action, None)
@@ -433,6 +462,38 @@ class TerminalView(Widget, can_focus=True):
 
     def _encode_key(self, event: Key) -> bytes:
         key = event.key
+        # Modified navigation keys: xterm encodes modifiers as
+        # CSI 1;<1+mask>A for arrows/home/end and CSI <n>;<1+mask>~ for
+        # insert/delete/page keys (shift=1, alt=2, ctrl=4). Needed by pi's
+        # ctrl+shift+up/down prompt jumps and alt+up/down transcript scroll.
+        parts = key.split("+")
+        base = parts[-1].lower()
+        mods = 0
+        if "shift" in parts[:-1]:
+            mods |= 1
+        if "alt" in parts[:-1] or "opt" in parts[:-1]:
+            mods |= 2
+        if "ctrl" in parts[:-1] or "control" in parts[:-1]:
+            mods |= 4
+        if mods:
+            mod_code = 1 + mods
+            arrow_letters = {
+                "up": "A",
+                "down": "B",
+                "right": "C",
+                "left": "D",
+                "home": "H",
+                "end": "F",
+            }
+            if base in arrow_letters:
+                return f"\x1b[1;{mod_code}{arrow_letters[base]}".encode()
+            tilde_codes = {"insert": 2, "delete": 3, "pageup": 5, "pagedown": 6}
+            if base in tilde_codes:
+                return f"\x1b[{tilde_codes[base]};{mod_code}~".encode()
+            if base in ("enter", "return"):
+                return f"\x1b[13;{mod_code}u".encode()
+            if base == "backspace" and mods == 2:
+                return b"\x1b\x7f"
         prefix = "\x1bO" if self._cursor_keys_app else "\x1b["
         arrows = {
             "up": f"{prefix}A",
