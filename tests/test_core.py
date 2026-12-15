@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from homeoffice.ai import _extract_json_object
@@ -161,6 +161,8 @@ class TestHomeOfficeCore(unittest.TestCase):
         self.assertEqual(len(app.items_by_desk["academic"]), 2)
 
     def test_tui_search_sort_and_dismissed(self) -> None:
+        soon = (date.today() + timedelta(days=1)).isoformat()
+        later = (date.today() + timedelta(days=7)).isoformat()
         self.db.upsert_item(
             {
                 "desk": "academic",
@@ -169,7 +171,7 @@ class TestHomeOfficeCore(unittest.TestCase):
                 "url": "https://example.org/s1",
                 "title": "Bando AFAM023 Liuto",
                 "rule_priority": "urgent",
-                "deadline_at": "2026-12-20",
+                "deadline_at": later,
             }
         )
         self.db.upsert_item(
@@ -180,7 +182,7 @@ class TestHomeOfficeCore(unittest.TestCase):
                 "url": "https://example.org/s2",
                 "title": "Bando Chitarra Rovigo",
                 "rule_priority": "high",
-                "deadline_at": "2026-12-14",
+                "deadline_at": soon,
             }
         )
         app = HomeOfficeTUI(self.cfg, self.db)
@@ -565,7 +567,9 @@ class TestMailTriage(unittest.TestCase):
                                               "to": "mirjam@example.org",
                                               "date": datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)}),
                               date(2026, 12, 12))
-        self.assertEqual(fresh["bucket"], "noise")  # 1 day old: not "waiting" yet
+        self.assertEqual(fresh["bucket"], "info")  # 1 day old: answered, not noise
+        self.assertEqual(fresh["why"], "sent_by_us")
+        self.assertEqual(fresh["last_direction"], "out")
         old = mail.classify(self._thread(**{"from": "Alex <owner@example.com>",
                                             "to": "mirjam@example.org",
                                             "date": datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)}),

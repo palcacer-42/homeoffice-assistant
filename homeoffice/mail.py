@@ -195,9 +195,24 @@ def domain_of(addr: str) -> str:
     return addr.split("@", 1)[1] if "@" in addr else ""
 
 
-def is_self(addr: str) -> bool:
-    a = (addr or "").lower()
-    return a in SELF_EMAILS or bool(SELF_LOCAL_RE.match(local_part(a)))
+def is_self(addr: str, cfg: dict[str, Any] | None = None) -> bool:
+    a = (addr or "").strip().lower()
+    if not a:
+        return False
+    extra_emails = {
+        str(x).strip().lower()
+        for x in ((cfg or {}).get("mail") or {}).get("self_emails") or []
+        if str(x).strip()
+    }
+    if a in SELF_EMAILS or a in extra_emails or bool(SELF_LOCAL_RE.match(local_part(a))):
+        return True
+    for pat in ((cfg or {}).get("mail") or {}).get("self_local_patterns") or []:
+        try:
+            if re.search(str(pat), local_part(a), re.I):
+                return True
+        except re.error:
+            continue
+    return False
 
 
 def header_map(payload: dict) -> dict[str, str]:
@@ -238,7 +253,20 @@ def extract_deadline(text: str, today: date) -> date | None:
     return min(future) if future else None
 
 
-def tag_project(text: str) -> str:
+def tag_project(text: str, cfg: dict[str, Any] | None = None) -> str:
+    extra = ((cfg or {}).get("mail") or {}).get("extra_project_rules") or {}
+    if isinstance(extra, dict):
+        for name, terms in extra.items():
+            if not terms:
+                continue
+            if isinstance(terms, str):
+                terms = [terms]
+            for term in terms:
+                t = str(term).strip()
+                if not t:
+                    continue
+                if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text, re.I):
+                    return str(name)
     for name, rx in PROJECT_RULES:
         if rx.search(text):
             return name
@@ -326,6 +354,7 @@ def fetch_threads(state: Path, days: int, cap: int, refresh: bool = False,
                 ids.setdefault(m["id"], m.get("threadId") or m["id"])
 
     threads: dict[str, dict] = {}
+    thread_counts: dict[str, int] = {}
     errors = 0
     for n, (mid, hint) in enumerate(ids.items(), 1):
         cf = cache / f"{CACHE_VERSION}-m-{mid}.json"
@@ -371,25 +400,30 @@ def fetch_threads(state: Path, days: int, cap: int, refresh: bool = False,
             "date": dt,
             "internal": int(meta.get("internalDate") or 0),
         }
-        prev = threads.get(rec["thread_id"])
+        tid = rec["thread_id"]
+        thread_counts[tid] = thread_counts.get(tid, 0) + 1
+        prev = threads.get(tid)
         if prev is None or rec["internal"] > prev["internal"]:
-            threads[rec["thread_id"]] = rec
+            threads[tid] = rec
         if n % 100 == 0:
             warn(f"mail: {n}/{len(ids)} read")
 
+    for tid, cnt in thread_counts.items():
+        if tid in threads:
+            threads[tid]["thread_messages"] = cnt
     return list(threads.values()), {"messages": len(ids), "threads": len(threads), "errors": errors}
 
 
-def classify(thread: dict, today: date) -> dict[str, Any]:
+def classify(thread: dict, today: date, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     sender_name, sender_addr = parseaddr(thread.get("from") or "")
     to_addrs = [a for _, a in (parseaddr(p.strip()) for p in (thread.get("to") or "").split(",")) if a]
     subject = (thread.get("subject") or "").strip() or "(no subject)"
     snippet = (thread.get("snippet") or "").strip()
     labels = set(thread.get("labels") or [])
-    outbound = is_self(sender_addr)
+    outbound = is_self(sender_addr, cfg)
     age_days = max(0, (today - thread["date"].date()).days)
-    direct_to_me = any(is_self(a) for a in to_addrs)
-    only_self = bool(to_addrs) and all(is_self(a) for a in to_addrs)
+    direct_to_me = any(is_self(a, cfg) for a in to_addrs)
+    only_self = bool(to_addrs) and all(is_self(a, cfg) for a in to_addrs)
 
     noise = False
     why = ""
@@ -415,9 +449,14 @@ def classify(thread: dict, today: date) -> dict[str, Any]:
     if noise:
         bucket = "noise"
     elif outbound:
-        bucket = "waiting" if (age_days >= 3 and not only_self) else "noise"
-        if bucket == "noise":
-            why = "own mail/test"
+        # A reply we just sent is NOT noise: hiding it made the secretary report
+        # answered questions as still pending (Andreas Kessler, 2026-12-15).
+        # Recent outbound -> info with why "sent_by_us" (shown as "Respondidos
+        # recientemente" in the digest); older unanswered -> waiting.
+        if age_days >= 3 and not only_self:
+            bucket, why = "waiting", "waiting"
+        else:
+            bucket, why = "info", "sent_by_us"
     elif SELF_TEST_RE.search(subject) and direct_to_me:
         bucket, noise, why = "noise", True, "own mail/test"
     elif deadline:
@@ -482,7 +521,7 @@ def classify(thread: dict, today: date) -> dict[str, Any]:
         "bucket": bucket,
         "why": why,
         "outbound": outbound,
-        "project": tag_project(text),
+        "project": tag_project(text, cfg),
         "subject": subj,
         "raw_subject": subject,
         "sender_name": sender_name,
@@ -496,6 +535,9 @@ def classify(thread: dict, today: date) -> dict[str, Any]:
         "event": event.isoformat() if event else "",
         "snippet": snippet,
         "thread_id": thread["thread_id"],
+        "last_message_id": thread.get("id") or "",
+        "thread_messages": int(thread.get("thread_messages") or 1),
+        "last_direction": "out" if outbound else "in",
         "score": score,
     }
 
@@ -545,7 +587,7 @@ def collect(cfg: dict[str, Any], db: Database, days: int = 14, cap: int = 600,
     today = date.today()
     started = time.time()
     threads, stats = fetch_threads(state, days, cap, refresh=refresh, log=log)
-    rows = [classify(t, today) for t in threads]
+    rows = [classify(t, today, cfg) for t in threads]
 
     buckets: dict[str, int] = {}
     stored = 0
@@ -623,6 +665,8 @@ def sidecar_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "event": c["event"],
             "unread": c["unread"],
             "starred": c["starred"],
+            "outbound": bool(c.get("outbound")),
+            "score": int(c.get("score") or 0),
             "age_days": c["age_days"],
         })
     return out
@@ -674,6 +718,12 @@ def render_digest(rows: list[dict[str, Any]], today: date, days: int,
     out.append("")
 
     info = buckets.get("info") or []
+    sent_recent = [c for c in info if c.get("outbound") and c["age_days"] <= 7]
+    info = [c for c in info if c not in sent_recent]
+    out.append(f"## Respondidos recientemente — nuestro envío ({len(sent_recent)})")
+    out += [line(c, f" · a {(c['to_addrs'] or ['?'])[0]}")
+            for c in sent_recent[:12]] or ["- — ninguno —"]
+    out.append("")
     out.append(f"## Para información ({len(info)})")
     out += [line(c) for c in info[:10]] or ["- — nada —"]
     if len(info) > 10:
@@ -706,6 +756,7 @@ def write_outputs(rows: list[dict[str, Any]], today: date, days: int, stats: dic
         sidecar_path.parent.mkdir(parents=True, exist_ok=True)
         sidecar_path.write_text(json.dumps(
             {"version": SIDECAR_VERSION, "generated": today.isoformat(),
+             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "window_days": days, "stats": stats, "rows": sidecar_rows(rows)},
             indent=2, ensure_ascii=False), encoding="utf-8")
         paths["sidecar"] = str(sidecar_path)
@@ -738,6 +789,21 @@ def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
         else:
             source = "gmail"
             url = gmail_url(r["thread_id"])
+        bucket = str(r.get("bucket") or "")
+        unread = bool(r.get("unread"))
+        outbound = bool(r.get("outbound"))
+        score = int(r["score"]) if r.get("score") is not None else (20 if unread else 0)
+        prio = priority_for({
+            "bucket": bucket,
+            "unread": unread,
+            "outbound": outbound,
+            "score": score,
+        })
+        kws = [bucket]
+        if r.get("project"):
+            kws.append(str(r["project"]))
+        if unread:
+            kws.append("unread")
         item = {
             "desk": "mail",
             "source": source,
@@ -749,9 +815,9 @@ def import_sidecar(path: Path | str, db: Database) -> dict[str, Any]:
             "published_at": r.get("date") or "",
             "deadline_at": r.get("deadline") or r.get("event") or "",
             "raw_text": "",
-            "rule_priority": PRIORITY_BY_BUCKET.get(r.get("bucket"), "normal"),
-            "matched_keywords": [r.get("bucket") or ""] + ([r["project"]] if r.get("project") else []),
-            "ai_status": "pending" if r.get("bucket") in ("deadline", "event", "answer") else "skipped",
+            "rule_priority": prio,
+            "matched_keywords": kws,
+            "ai_status": "pending" if bucket in ("deadline", "event", "answer") else "skipped",
         }
         _, is_new = db.upsert_item(item)
         seen += 1
@@ -819,7 +885,8 @@ def _remote_trigger(cfg: dict[str, Any]) -> dict[str, Any]:
                or (cfg.get("afam") or {}).get("ssh_host") or "").strip()
     if not host or not shutil.which("ssh"):
         return {"triggered": False, "reason": "no ssh host configured"}
-    cmd = "launchctl kickstart -p gui/$(id -u)/com.homeoffice.mail >/dev/null"
+    label = str((cfg.get("mail") or {}).get("launchd_label") or "com.palcacer.homeoffice-mail").strip()
+    cmd = f"launchctl kickstart -p gui/$(id -u)/{label} >/dev/null"
     try:
         cp = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd],
@@ -860,6 +927,121 @@ def refresh(cfg: dict[str, Any], db: Database, days: int = 14, cap: int = 600,
     res["source"] = "remote" if trig.get("triggered") else "sidecar"
     res["remote"] = trig
     return res
+
+
+def _parse_iso_dt(raw: str) -> datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _summarize_sidecar(path: Path | None, label: str, now_utc: datetime) -> dict[str, Any]:
+    if path is None or not path.is_file():
+        return {
+            "mailbox": label,
+            "present": False,
+            "file": "",
+            "generated": "",
+            "generated_at": "",
+            "age_minutes": None,
+            "stale": True,
+            "buckets": {},
+            "unread": 0,
+            "actionable": [],
+            "threads_total": 0,
+            "messages_total": 0,
+        }
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    gen_dt = _parse_iso_dt(str(data.get("generated_at") or "")) or _parse_iso_dt(str(data.get("generated") or ""))
+    # If `generated` was date-only (`YYYY-MM-DD`), prefer exact file mtime.
+    if gen_dt is None or len(str(data.get("generated_at") or "")) < 11:
+        gen_dt = mtime
+    age_min = max(0, int((now_utc - gen_dt).total_seconds() // 60))
+    rows = list(data.get("rows") or [])
+    buckets: dict[str, int] = {}
+    stats_b = ((data.get("stats") or {}).get("buckets") or {}) if isinstance(data.get("stats"), dict) else {}
+    for k, v in stats_b.items():
+        buckets[str(k)] = int(v or 0)
+    for r in rows:
+        b = str(r.get("bucket") or "info")
+        if b not in stats_b:
+            buckets[b] = buckets.get(b, 0) + 1
+    unread_cnt = sum(1 for r in rows if r.get("unread"))
+    act_rows = [r for r in rows if r.get("bucket") in ("deadline", "event", "answer") or r.get("unread")]
+    act_rows.sort(
+        key=lambda r: (
+            0 if r.get("unread") else 1,
+            {"deadline": 0, "event": 1, "answer": 2}.get(str(r.get("bucket") or ""), 3),
+            -(int(r.get("score") or 0)),
+            str(r.get("date") or ""),
+        )
+    )
+    actionable = [
+        {
+            "thread_id": str(r.get("thread_id") or ""),
+            "bucket": str(r.get("bucket") or ""),
+            "project": str(r.get("project") or ""),
+            "title": str(r.get("subject") or r.get("title") or "(no subject)"),
+            "sender": str(r.get("sender_name") or r.get("sender_addr") or "—"),
+            "date": str(r.get("date") or ""),
+            "deadline": str(r.get("deadline") or r.get("event") or ""),
+            "unread": bool(r.get("unread")),
+        }
+        for r in act_rows[:8]
+    ]
+    stats = data.get("stats") or {}
+    return {
+        "mailbox": label,
+        "present": True,
+        "file": path.name,
+        "generated": str(data.get("generated") or gen_dt.date().isoformat()),
+        "generated_at": gen_dt.astimezone().strftime("%Y-%m-%d %H:%M"),
+        "age_minutes": age_min,
+        "stale": age_min > 180,
+        "buckets": buckets,
+        "unread": unread_cnt,
+        "actionable": actionable,
+        "threads_total": int(stats.get("threads") or len(rows)),
+        "messages_total": int(stats.get("messages") or 0),
+    }
+
+
+def mail_status(cfg: dict[str, Any], db: Database | None = None) -> dict[str, Any]:
+    """Dual-mailbox freshness, counts, and top actionable threads (metadata only)."""
+    mail_dir = Path(cfg.get("output_dir") or ".") / "mail"
+    now_utc = datetime.now(timezone.utc)
+    gmail_path = latest_sidecar(mail_dir, "MAIL-[0-9]*.json")
+    bteb_path = latest_sidecar(mail_dir, "MAIL-BTEB-*.json")
+    gmail = _summarize_sidecar(gmail_path, "gmail", now_utc)
+    bteb = _summarize_sidecar(bteb_path, "bteb", now_utc)
+    db_counts: dict[str, int] = {}
+    if db is not None:
+        try:
+            for row in db.conn.execute(
+                "SELECT source, COUNT(*) n FROM items WHERE desk='mail' AND user_state != 'dismissed' GROUP BY source"
+            ):
+                db_counts[str(row[0] or "gmail")] = int(row[1])
+        except Exception:
+            pass
+    return {
+        "gmail": gmail,
+        "bteb": bteb,
+        "db_counts": db_counts,
+        "total_actionable": len(gmail["actionable"]) + len(bteb["actionable"]),
+        "total_unread": int(gmail["unread"]) + int(bteb["unread"]),
+        "any_stale": bool(gmail["stale"] or bteb["stale"]),
+    }
 
 
 def render_stats(stats: dict[str, Any]) -> str:
