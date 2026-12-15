@@ -343,6 +343,18 @@ def _latest_mail(mail_dir: Path, day: date) -> dict[str, Any] | None:
     return _parse_mail(candidates[-1]) if candidates else None
 
 
+def _afam_liuto_digest(out_dir: Path) -> list[str]:
+    """Sección editorial de seguimiento AFAM023 Laúd: `HOMEOFFICE/office/AFAM-LIUTO.md`.
+
+    Se imprime tal cual cada día (sin IA) hasta que se actualice el archivo; así el
+    boletín mantiene el tema visible sin recalcular tablas en el generador.
+    """
+    md = _read(out_dir / "office" / "AFAM-LIUTO.md").strip()
+    if not md:
+        return []
+    return [ln.rstrip() for ln in md.splitlines()][:160]
+
+
 def _dev_summary(out_dir: Path) -> list[str]:
     dev_md = _read(out_dir / "DEV_PROJECTS.md")
     if not dev_md:
@@ -867,6 +879,12 @@ def build_newsletter(
         lines += [f"- {d}" for d in (deadlines_acad + deadlines_ag)[:8]]
     else:
         lines.append("- — las fuentes no trajeron nada nuevo —")
+
+    # 3b ── seguimiento AFAM Liuto (archivo editorial en office/AFAM-LIUTO.md)
+    afam_liuto = _afam_liuto_digest(out_dir)
+    if afam_liuto:
+        lines += ["", "## 3b. AFAM023 Liuto — seguimiento", ""]
+        lines += afam_liuto
 
     # 4 ── panorama
     lines += ["", "## 4. Panorama completo"]
