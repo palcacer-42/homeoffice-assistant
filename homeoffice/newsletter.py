@@ -98,7 +98,7 @@ def _categorize_text(text: str, project_hint: str = "") -> str:
         return "Aperto Artists"
     if "afam" in low or "latina" in low or "venezia" in low or "punteggio" in low or "conservator" in low:
         return "AFAM y Academia"
-    if any(k in low for k in ("homecloud", "nextcloud", "syncthing", "paperless", "immich", "nixos", "usb", "hdd")):
+    if any(k in low for k in ("homecloud", "nextcloud", "syncthing", "paperless", "immich", "nixos", "usb", "hdd", "ragu")):
         return "Infraestructura / HomeCloud"
     if any(k in low for k in ("homeoffice", "ho ", "office", "spine", "tui", "keep-watch", "mail", "postfach", "morgenpost", "boletín", "gws", "rex", "dev")):
         return "HomeOffice / Dev"
@@ -719,6 +719,11 @@ def build_newsletter(
         _add_cat(cat, headline)
     for cat, note_line in _notes_for_day(shared_dir, prev):
         _add_cat(cat, note_line)
+    # Notas de la madrugada (el boletín se genera a las 07:30: el trabajo nocturno
+    # — ragu-night, tareas automáticas — ya tiene fecha de *hoy* y si no se mira
+    # aquí no aparecería hasta mañana).
+    for cat, note_line in _notes_for_day(shared_dir, day):
+        _add_cat(cat, f"{note_line} _(esta madrugada)_")
 
     shifts_prev = _shift_summary(shift_log, prev)
     deadlines_acad = _deadlines(briefing, desk_filter="academic", limit=6)
@@ -895,7 +900,7 @@ def build_newsletter(
     else:
         lines.append("- — sin plazos en los próximos 30 días —")
 
-    lines.append("### Lo que se hizo ayer")
+    lines.append("### Lo que se hizo ayer y esta madrugada")
     any_yesterday = False
     for cat in CATEGORY_ORDER:
         items_cat = by_cat.get(cat) or []
