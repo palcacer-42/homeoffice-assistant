@@ -41,10 +41,13 @@ PROJECTS = [
     ("homecloud", "HomeCloud / fleet", "infra", {"approval_required": ["destructive"]}),
     ("webpage", "Webpage / example.com", "infra", {}),
     ("gaming", "Gaming rig", "infra", {}),
-    ("newsletter", "Personal Newsletter", "editorial",
-     {"isolated_from": ["bteb"],
-      "approval_required": ["send", "publish"],
-      "pii": "contacts-vault-local-only"}),
+    ("newsletter", "Pedroalcacer Newsletter", "editorial",
+     {"isolated_from": ["bteb", "aperto"],
+      "approval_required": ["send", "publish", "contact", "pay"],
+      "pii": "contacts-vault-local-only",
+      "cadence": "quincenal",
+      "workspace": "PROJECTS/PedroalcacerNewsletter/",
+      "brain_doc": "PROJECTS/PedroalcacerNewsletter.md"}),
 ]
 
 # the mapping lives in spine.py: the mirror and the migration must agree
