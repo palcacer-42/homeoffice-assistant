@@ -20,6 +20,18 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${HOMEOFFICE_PI_HOST:-pi}"
 REMOTE_APP="${HOMEOFFICE_PI_APP:-/media/naranja/homeoffice/app}"
+
+# Sandboxed shells cannot open TCP 22 or read ssh keys. The grantd broker keeps an
+# out-of-sandbox ControlMaster at ~/.local/state/grant/ssh-pi.sock (start it with
+# `grant ssh pi <minutes>`); if it is alive, route every ssh/rsync call through it.
+SSH_CMD=(ssh)
+GRANT_SOCK="$HOME/.local/state/grant/ssh-pi.sock"
+if [ "$HOST" = "pi" ] && [ -S "$GRANT_SOCK" ] \
+   && ssh -S "$GRANT_SOCK" -o ConnectTimeout=4 -o BatchMode=yes "$HOST" true 2>/dev/null; then
+  SSH_CMD=(ssh -S "$GRANT_SOCK")
+  printf '== SSH via grant ControlMaster socket: %s ==\n' "$GRANT_SOCK" >&2
+fi
+SSH_RSH="${SSH_CMD[*]}"
 FAST=0
 DRY=""
 FORCE_OVERWRITE=0
@@ -49,7 +61,7 @@ fi
 python3 -m homeoffice.cli dev --snapshot --json >/dev/null 2>&1 || true
 
 say "Reachability: $HOST"
-ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" true || {
+"${SSH_CMD[@]}" -o ConnectTimeout=6 -o BatchMode=yes "$HOST" true || {
   echo "cannot reach $HOST over ssh (try: ssh $HOST true)" >&2
   exit 2
 }
@@ -72,7 +84,7 @@ print(base64.b64encode(json.dumps(out).encode("utf-8")).decode("ascii"))
 PY
 )"
 
-DRIFT_REPORT="$(ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" python3 - "$REMOTE_APP" "$LOCAL_MANIFEST_B64" <<'PY'
+DRIFT_REPORT="$("${SSH_CMD[@]}" -o ConnectTimeout=6 -o BatchMode=yes "$HOST" python3 - "$REMOTE_APP" "$LOCAL_MANIFEST_B64" <<'PY'
 import base64, hashlib, json, pathlib, sys
 
 remote_root = pathlib.Path(sys.argv[1])
@@ -131,7 +143,7 @@ if [ "$DRIFT_COUNT" -gt 0 ] && [ "$FORCE_OVERWRITE" -eq 0 ]; then
 fi
 
 say "Transfer to $HOST:$REMOTE_APP"
-rsync -av --delete $DRY \
+rsync -av --delete $DRY -e "$SSH_RSH" \
   --exclude '.git' \
   --exclude '__pycache__' \
   --exclude '*.pyc' \
@@ -150,7 +162,7 @@ if [ -n "$DRY" ]; then
 fi
 
 say "Remote verification + deploy stamp"
-ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s -- "$REMOTE_APP" <<'REMOTE'
+"${SSH_CMD[@]}" -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s -- "$REMOTE_APP" <<'REMOTE'
 set -euo pipefail
 cd "$1"
 python3 -m compileall -q homeoffice >/dev/null
@@ -185,7 +197,7 @@ say "Timer guard: every enabled homeoffice timer must actually be armed"
 # A timer with a malformed OnCalendar is enabled + loaded but never elapses; it
 # reports no failure anywhere and the job silently never runs. Both the morning
 # shift and the mail import were lost that way on 2026-12-12. Fail the deploy.
-ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s <<'GUARD'
+"${SSH_CMD[@]}" -o ConnectTimeout=6 -o BatchMode=yes "$HOST" bash -s <<'GUARD'
 set -uo pipefail
 bad=0; n=0
 while read -r unit _; do
