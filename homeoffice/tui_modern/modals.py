@@ -1497,6 +1497,12 @@ HELP_MARKDOWN = """
   - **Reciente**: trabajo de ayer y hoy filtrado por agencia.
   - **Tareas**: tareas abiertas y en espera de esa agencia.
 
+## Panel PLAN estable y pi integrado
+- Cada fila enfocada tiene su **panel PLAN** fijo bajo el detalle: escribe ahí qué hay que hacer con esa tarea (planes, esperas, ideas, pasos, dudas…). Se guarda por fila y se autoguarda al dejar de escribir.
+- **Ctrl+S**: guardar ya · **Alt+Enter** (o chip `▶ Enviar a pi`): guardar y enviar el plan a **pi** en el terminal inferior. Si pi ya está abierto para esa misma fila, recibe el nuevo encargo en la misma sesión sin perder la conversación; si es otra fila, arranca pi con el contexto + plan en `AGENTS.md`, `CONTEXT.md` e `INSTRUCTION.md`.
+- **p**: abrir/reenviar pi con el plan actual · **Alt+P**: pi en ventana flotante RPC · **i**: mostrar/ocultar terminal pi · **Alt+Z**: zoom del terminal pi.
+- **Tab** cicla Lista → Detalle → PLAN → PI.
+
 ## Acciones sobre la fila o selección múltiple
 - **Espacio** selecciona filas; las acciones siguientes se aplican a **todas las seleccionadas**:
   **m** leer/no leer · **s** destacar · **d** descartar · **x** hecho/respondido · **w** pendiente · **c** clasificar proyecto · **e** aplicar/editar.

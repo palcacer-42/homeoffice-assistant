@@ -97,6 +97,20 @@ class TestReadMarks(unittest.TestCase):
                 db.set_read_mark("project:A.md", "bogus")
                 self.assertNotIn("project:A.md", db.read_marks_map())
 
+    def test_row_plans_roundtrip_and_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with Database(Path(tmp) / "homeoffice.db") as db:
+                self.assertEqual(db.plans_map(), {})
+                db.set_plan("task:7", "Llamar a Bologna y confirmar fecha\n- paso 2")
+                db.set_plan("project:PROJECTS/ApertoArtists.md", "Revisar roster")
+                plans = db.plans_map()
+                self.assertIn("Bologna", plans["task:7"]["body"])
+                self.assertEqual(plans["project:PROJECTS/ApertoArtists.md"]["body"], "Revisar roster")
+                self.assertTrue(plans["task:7"]["updated_at"])
+                db.set_plan("task:7", "   ")
+                self.assertNotIn("task:7", db.plans_map())
+                self.assertFalse(db.set_plan("", "x"))
+
 
 if __name__ == "__main__":
     unittest.main()

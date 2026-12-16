@@ -1423,6 +1423,8 @@ def create_server(
                     )
                 elif parsed.path == "/api/reads":
                     self._send_json(200, {"marks": db.read_marks_map()})
+                elif parsed.path == "/api/plans":
+                    self._send_json(200, {"plans": db.plans_map()})
                 elif parsed.path == "/api/file":
                     raw_path = str(qs.get("path", [""])[0] or "")
                     target = _safe_brain_file(cfg, raw_path)
@@ -1478,6 +1480,13 @@ def create_server(
                     clean = [str(k) for k in keys if str(k or "").strip()]
                     n = db.set_read_marks(clean, state)
                     self._send_json(200, {"ok": True, "updated": n, "marks": db.read_marks_map()})
+                elif parts == ["api", "plans"]:
+                    key = str(body.get("key") or "").strip()
+                    if not key:
+                        self._send_json(400, {"ok": False, "error": "clave requerida"})
+                        return
+                    ok = db.set_plan(key, str(body.get("body") or ""))
+                    self._send_json(200 if ok else 400, {"ok": ok, "plans": db.plans_map()})
                 elif len(parts) == 4 and parts[0] == "api" and parts[1] == "items" and parts[3] == "state":
                     try:
                         ok = db.set_user_state(int(parts[2]), body.get("state", "new"))

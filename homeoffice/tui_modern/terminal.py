@@ -410,6 +410,20 @@ class TerminalView(Widget, can_focus=True):
         except OSError:
             pass
 
+    @property
+    def running(self) -> bool:
+        return self._fd >= 0 and self._pid > 0
+
+    def send_line(self, text: str) -> bool:
+        """Type one line into the running child and press Enter (no newlines)."""
+        if not self.running:
+            return False
+        line = " ".join(str(text or "").splitlines()).strip()
+        if not line:
+            return False
+        self._write(line.encode("utf-8", errors="replace") + b"\r")
+        return True
+
     # ---------------------------------------------------------------- render
     def _rebuild_display(self) -> None:
         screen = self._screen
@@ -706,11 +720,24 @@ class PiTerminal(Vertical):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.border_title = "3 · PI"
+        self.border_title = "4 · PI"
         self.border_subtitle = "terminal · Alt+Z zoom · Esc Esc al cockpit"
 
     def compose(self) -> ComposeResult:
         yield TerminalView(id="pi-term")
+
+    @property
+    def running(self) -> bool:
+        try:
+            return bool(self.query_one("#pi-term", TerminalView).running)
+        except Exception:
+            return False
+
+    def send_line(self, text: str) -> bool:
+        try:
+            return self.query_one("#pi-term", TerminalView).send_line(text)
+        except Exception:
+            return False
 
     async def start(
         self,
@@ -722,7 +749,7 @@ class PiTerminal(Vertical):
         argv: list[str] | None = None,
     ) -> None:
         try:
-            self.border_title = f"3 · PI · {label[:34]}" if label else "3 · PI"
+            self.border_title = f"4 · PI · {label[:34]}" if label else "4 · PI"
             self.border_subtitle = "terminal · Alt+Z zoom · Esc Esc al cockpit"
         except Exception:
             pass
@@ -732,6 +759,10 @@ class PiTerminal(Vertical):
 
             pi_bin = shutil.which("pi") or "pi"
             argv = [pi_bin]
+            if str(instruction or "").strip():
+                # Real integration: hand pi the plan/instruction now so it starts
+                # working instead of idling until the human re-types it.
+                argv += ["--", str(instruction).strip()]
         term.start(argv, cwd=work_dir)
 
     async def stop(self) -> None:

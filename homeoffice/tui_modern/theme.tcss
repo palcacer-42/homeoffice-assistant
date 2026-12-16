@@ -269,11 +269,45 @@ Screen {
     margin: 0;
 }
 
-#win-quick, #win-pi {
+#win-quick {
     width: 1fr;
     height: 36%;
     min-height: 8;
     margin: 1 0 0 0;
+}
+
+/* Stable per-row PLAN pane: always visible under the detail. */
+#win-plan {
+    width: 1fr;
+    height: 27%;
+    min-height: 6;
+    margin: 1 0 0 0;
+}
+
+#win-pi {
+    width: 1fr;
+    height: 32%;
+    min-height: 8;
+    margin: 1 0 0 0;
+}
+
+#plan-input {
+    height: 1fr;
+    background: #181825;
+    color: #cdd6f4;
+    border: none;
+    padding: 0 1;
+}
+
+#plan-bar {
+    height: 1;
+    layout: horizontal;
+    background: #181825;
+}
+
+#plan-state {
+    color: #6c7086;
+    padding: 0 1;
 }
 
 /* Zoom state */
@@ -300,7 +334,7 @@ Screen {
     height: 1fr;
 }
 
-#workspace.zoomed #win-quick, #workspace.zoomed #win-pi {
+#workspace.zoomed #win-quick, #workspace.zoomed #win-plan, #workspace.zoomed #win-pi {
     height: 1fr;
     margin: 0;
 }

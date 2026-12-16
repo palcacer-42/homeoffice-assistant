@@ -122,6 +122,43 @@ def _local_projects_payload() -> dict[str, Any]:
     }
 
 
+def _local_plans_file() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    import socket as _socket
+    host = (_socket.gethostname() or "host").split(".")[0]
+    return Path(base) / "homeoffice" / f"plans-{host}.json"
+
+
+def _local_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _local_plans_load() -> dict[str, dict[str, Any]]:
+    p = _local_plans_file()
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        out: dict[str, dict[str, Any]] = {}
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                out[str(k)] = {"body": str(v.get("body") or ""), "updated_at": str(v.get("updated_at") or "")}
+            else:
+                out[str(k)] = {"body": str(v or ""), "updated_at": ""}
+        return out
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _local_plans_save(plans: dict[str, dict[str, Any]]) -> None:
+    p = _local_plans_file()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(plans, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class HomeOfficeAPI:
     """Thin JSON client talking to ``homeoffice-serve`` (:4003)."""
 
@@ -229,6 +266,26 @@ class HomeOfficeAPI:
             return dict(self._request("/api/reads"))
         except APIError:
             return {"marks": _local_reads_load()}
+
+    def get_plans(self) -> dict[str, Any]:
+        try:
+            return dict(self._request("/api/plans"))
+        except APIError:
+            return {"plans": _local_plans_load()}
+
+    def set_plan(self, key: str, body: str) -> dict[str, Any]:
+        try:
+            return dict(self._request("/api/plans", method="POST", payload={"key": key, "body": body}))
+        except APIError:
+            plans = _local_plans_load()
+            k = str(key or "").strip()
+            if k:
+                if str(body or "").strip():
+                    plans[k] = {"body": str(body), "updated_at": _local_now()}
+                else:
+                    plans.pop(k, None)
+                _local_plans_save(plans)
+            return {"ok": True, "plans": plans}
 
     def set_read_state(self, keys: list[str], state: str) -> dict[str, Any]:
         try:

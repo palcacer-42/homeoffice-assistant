@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS read_marks (
     state       TEXT NOT NULL,          -- read | unread
     marked_at   TEXT NOT NULL
 );
+
+-- Editable per-row work plan ("qué hay que hacer con esta tarea"): free text,
+-- one row per cockpit entity key. Unlike task_notes (append-only history),
+-- this is the current working brief pi reads before acting.
+CREATE TABLE IF NOT EXISTS row_plans (
+    plan_key    TEXT PRIMARY KEY,
+    body        TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL
+);
 """
 
 
@@ -193,6 +202,36 @@ class Database:
     def read_marks_map(self) -> dict[str, str]:
         rows = self.conn.execute("SELECT mark_key, state FROM read_marks").fetchall()
         return {str(r["mark_key"]): str(r["state"]) for r in rows}
+
+    def set_plan(self, plan_key: str, body: str) -> bool:
+        """Store the editable work plan of one cockpit row (empty body clears)."""
+        key = str(plan_key or "").strip()[:300]
+        if not key:
+            return False
+        text = str(body or "")
+        if not text.strip():
+            self.conn.execute("DELETE FROM row_plans WHERE plan_key = ?", (key,))
+        else:
+            self.conn.execute(
+                "INSERT INTO row_plans (plan_key, body, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(plan_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+                (key, text[:20000], utc_now()),
+            )
+        self.conn.commit()
+        return True
+
+    def get_plan(self, plan_key: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM row_plans WHERE plan_key = ?", (str(plan_key or "").strip()[:300],)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def plans_map(self) -> dict[str, dict[str, Any]]:
+        rows = self.conn.execute("SELECT plan_key, body, updated_at FROM row_plans").fetchall()
+        return {
+            str(r["plan_key"]): {"body": str(r["body"] or ""), "updated_at": str(r["updated_at"] or "")}
+            for r in rows
+        }
 
     def close(self) -> None:
         self.conn.close()

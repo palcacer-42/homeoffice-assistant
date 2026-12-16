@@ -12,6 +12,7 @@ from unittest import mock
 
 try:
     import textual  # noqa: F401
+    from textual.widgets import TextArea
     from homeoffice.tui_modern.app import HomeOfficeModernApp
 
     HAS_TEXTUAL = True
@@ -451,6 +452,54 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("x")
                 await pilot.pause(0.2)
                 self.assertEqual(len(app2.view_rows["tasks"]), 0)
+
+    async def test_plan_pane_is_stable_per_row_and_feeds_pi(self) -> None:
+        app = HomeOfficeModernApp(api_url=self.api_url, initial_tab="tasks")
+        with mock.patch("homeoffice.web.check_muscle", return_value={"muscle_online": False}):
+            async with app.run_test(size=(120, 36)) as pilot:
+                await asyncio.wait_for(app._ready_event.wait(), timeout=5.0)
+                await pilot.pause(0.1)
+                self.assertGreaterEqual(len(app.view_rows["tasks"]), 2)
+                ta = app.query_one("#plan-input", TextArea)
+                self.assertGreater(app.query_one("#win-plan").region.height, 0)
+                key1 = app._entity_key(app.current_row())
+                ta.text = "Plan uno: revisar el dossier y llamar a Bologna"
+                await pilot.pause(0.05)
+                await app.action_save_plan()
+                await pilot.pause(0.1)
+                plans = app.api.get_plans().get("plans") or {}
+                self.assertIn("Plan uno", plans.get(key1, {}).get("body", ""))
+
+                # Moving to another row loads its (empty) plan; coming back restores ours.
+                await pilot.press("j")
+                await pilot.pause(0.15)
+                key2 = app._entity_key(app.current_row())
+                self.assertNotEqual(key1, key2)
+                self.assertEqual(ta.text, "")
+                ta.text = "Plan dos: esperar respuesta"
+                await pilot.pause(0.05)
+                await app.action_save_plan()
+                await pilot.pause(0.1)
+                await pilot.press("k")
+                await pilot.pause(0.15)
+                self.assertIn("Plan uno", ta.text)
+
+                # The plan travels in the context pi reads.
+                row = app._row_with_task_notes(app.current_row())
+                self.assertIn("Plan uno", row.get("work_plan", ""))
+                from homeoffice.tui_modern.app import _agent_context_dir
+
+                wd = _agent_context_dir(app.tab, row, app._selected_targets(), view=app._agent_view_context(row))
+                ctx = (wd / "AGENTS.md").read_text(encoding="utf-8")
+                self.assertIn("Plan uno", ctx)
+
+                # Enviar a pi hands the plan to the pi terminal as its instruction.
+                with mock.patch.object(app, "_start_agent_panel", new=mock.AsyncMock()) as started:
+                    await app.action_send_plan_pi()
+                    await pilot.pause(0.1)
+                    started.assert_awaited_once()
+                    args = started.await_args.args
+                    self.assertIn("Plan uno", args[1])
 
     async def test_responsive_narrow_and_stacked_layouts(self) -> None:
         app = HomeOfficeModernApp(api_url=self.api_url)

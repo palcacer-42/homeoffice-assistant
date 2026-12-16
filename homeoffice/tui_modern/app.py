@@ -23,7 +23,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import DataTable, Input, Markdown, Static
+from textual.widgets import DataTable, Input, Markdown, Static, TextArea
 
 from .. import mail as mailmod
 from .. import agency_projects as agproj
@@ -410,6 +410,8 @@ def _agent_context_dir(
         )
     else:
         notes_lines = "- (sin anotaciones todavía)"
+    plan_text = str(item.get("work_plan") or item.get("plan") or "").strip()
+    plan_block = plan_text if plan_text else "- (sin plan escrito todavía)"
     tab_label = TAB_LABELS.get(tab, tab)
     view = view or {}
     visible_rows = view.get("visible_rows") or []
@@ -465,6 +467,9 @@ Estás en un panel de trabajo sobre la fila seleccionada en el cockpit.
 
 ### Notas de la tarea (instrucciones/decisones de Pedro — leer antes de actuar)
 {notes_lines}
+
+### Plan de trabajo / qué hacer (escrito ahora mismo en el panel PLAN)
+{plan_block}
 
 ### Lista visible (resumen)
 {visible_summary}
@@ -547,6 +552,8 @@ class HomeOfficeModernApp(App[None]):
         Binding("enter", "open_selected", "Abrir", show=False),
         Binding("p", "work_with_pi", "pi terminal", show=False),
         Binding("alt+p", "work_with_pi_popup", "pi en ventana flotante", show=False),
+        Binding("ctrl+s", "save_plan", "Guardar plan", show=False),
+        Binding("alt+enter", "send_plan_pi", "Enviar plan a pi", show=False),
         Binding("i", "toggle_pi", "pi panel", show=False),
         Binding("y", "copy_url", "Copiar URL", show=False),
         Binding("S", "migrate_spine", "Sync Espina", show=False),
@@ -606,7 +613,13 @@ class HomeOfficeModernApp(App[None]):
         self.brain_data: dict[str, Any] = {}
         self.projects_data: dict[str, Any] = {}
         self.reads_map: dict[str, str] = {}
+        self.plans_map: dict[str, dict[str, Any]] = {}
         self.selected_rows: set[str] = set()
+        self._plan_key = ""
+        self._plan_dirty = False
+        self._plan_loading = False
+        self._plan_timer: Any = None
+        self._pi_work_dir = ""
 
         self.view_rows: dict[str, list[dict[str, Any]]] = {t: [] for t in TABS}
         self.selected_keys: dict[str, str] = {}
@@ -763,6 +776,20 @@ class HomeOfficeModernApp(App[None]):
                         yield ActionChip("✎ Editar", id="act-edit", classes="act-chip")
                     with VerticalScroll(id="detail-scroll"):
                         yield Markdown("Cargando…", id="detail-md")
+                with Vertical(id="win-plan", classes="tuios-win") as w_plan:
+                    w_plan.border_title = "3 · PLAN · qué hacer con esta fila"
+                    w_plan.border_subtitle = "Ctrl+S guardar · Alt+Enter enviar a pi · Tab foco"
+                    yield TextArea(
+                        "",
+                        soft_wrap=True,
+                        show_line_numbers=False,
+                        compact=True,
+                        id="plan-input",
+                    )
+                    with Horizontal(id="plan-bar"):
+                        yield ActionChip("💾 Guardar", id="plan-save", classes="act-chip")
+                        yield ActionChip("▶ Enviar a pi", id="plan-send", classes="act-chip primary")
+                        yield Static("sin plan", id="plan-state")
                 yield PiTerminal(id="win-pi", classes="tuios-win hidden-win")
 
         yield Static(self.status_msg, id="status-line")
@@ -938,6 +965,7 @@ class HomeOfficeModernApp(App[None]):
                 brain_data,
                 projects_data,
                 reads_data,
+                plans_data,
             ) = await asyncio.gather(
                 _call(self.api.get_status),
                 _call(self.api.get_today),
@@ -956,6 +984,7 @@ class HomeOfficeModernApp(App[None]):
                 _call(self.api.get_brain, stale_only=self.brain_filt == "stale", query=self.query),
                 _call(self.api.get_projects),
                 _call(self.api.get_reads),
+                _call(self.api.get_plans),
             )
             self.status_data = status_data
             self.today_data = today_data
@@ -976,6 +1005,7 @@ class HomeOfficeModernApp(App[None]):
             self.projects_data = projects_data if isinstance(projects_data, dict) else {}
             self._attach_recent()
             self.reads_map = dict((reads_data or {}).get("marks") or {})
+            self.plans_map = dict((plans_data or {}).get("plans") or {})
         except APIError as exc:
             self._set_status(f"Error conectando con :4003 → {exc}")
         finally:
@@ -1054,6 +1084,8 @@ class HomeOfficeModernApp(App[None]):
                 self._attach_recent()
             reads = await asyncio.to_thread(self.api.get_reads)
             self.reads_map = dict((reads or {}).get("marks") or {})
+            plans = await asyncio.to_thread(self.api.get_plans)
+            self.plans_map = dict((plans or {}).get("plans") or {})
         except APIError as exc:
             self._set_status(f"Error recargando vista: {exc}")
         self._rebuild_views()
@@ -1074,6 +1106,136 @@ class HomeOfficeModernApp(App[None]):
             )
         except Exception:  # noqa: BLE001
             pass
+
+    # ------------------------------------------------------------ Per-row PLAN
+    def _plan_row_key(self, it: dict[str, Any] | None = None) -> str:
+        row = it if it is not None else self.current_row()
+        return self._entity_key(row) if row else ""
+
+    def _plan_body_for(self, key: str) -> str:
+        rec = self.plans_map.get(key) or {}
+        return str(rec.get("body") or "")
+
+    def _plan_text_for_row(self, it: dict[str, Any] | None = None) -> str:
+        key = self._plan_row_key(it)
+        if not key:
+            return ""
+        if key == self._plan_key:
+            try:
+                return self.query_one("#plan-input", TextArea).text.strip()
+            except NoMatches:
+                pass
+        return self._plan_body_for(key).strip()
+
+    async def _save_plan_for(self, key: str, text: str) -> None:
+        try:
+            res = await asyncio.to_thread(self.api.set_plan, key, text)
+            self.plans_map = dict((res or {}).get("plans") or self.plans_map)
+        except APIError as exc:
+            self._set_status(f"Error guardando plan: {exc}")
+
+    async def _save_plan_current(self, *, force: bool = False) -> None:
+        key = self._plan_key or self._plan_row_key()
+        if not key:
+            return
+        try:
+            ta = self.query_one("#plan-input", TextArea)
+        except NoMatches:
+            return
+        text = ta.text
+        if not force and not self._plan_dirty and text == self._plan_body_for(key):
+            return
+        self._plan_key = key
+        await self._save_plan_for(key, text)
+        self._plan_dirty = False
+        try:
+            self.query_one("#plan-state", Static).update("guardado " + datetime.now().strftime("%H:%M"))
+        except NoMatches:
+            pass
+
+    async def _render_plan_pane(self) -> None:
+        if not self.is_mounted:
+            return
+        try:
+            ta = self.query_one("#plan-input", TextArea)
+            win = self.query_one("#win-plan", Vertical)
+            state = self.query_one("#plan-state", Static)
+        except NoMatches:
+            return
+        it = self.current_row()
+        key = self._entity_key(it) if it else ""
+        if not key:
+            win.border_title = "3 · PLAN · qué hacer con esta fila"
+            state.update("sin fila")
+            return
+        title = str(it.get("title") or it.get("plain") or it.get("text") or "fila")[:46]
+        win.border_title = f"3 · PLAN · {title}"
+        if key != self._plan_key:
+            if self._plan_dirty and self._plan_key:
+                await self._save_plan_for(self._plan_key, ta.text)
+            self._plan_key = key
+            body = self._plan_body_for(key)
+            self._plan_loading = True
+            try:
+                ta.text = body
+                try:
+                    ta.cursor_position = len(body)
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                self._plan_loading = False
+            self._plan_dirty = False
+            rec = self.plans_map.get(key) or {}
+            upd = str(rec.get("updated_at") or "")[:16].replace("T", " ")
+            state.update(f"guardado {upd}" if body else "vacío · escribe qué hacer")
+            return
+        if not self._plan_dirty:
+            state.update("guardado" if self._plan_body_for(key) else "vacío · escribe qué hacer")
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if getattr(event.text_area, "id", "") != "plan-input":
+            return
+        if self._plan_loading:
+            return
+        key = self._plan_key or self._plan_row_key()
+        if not key:
+            return
+        text = event.text_area.text
+        if text == self._plan_body_for(key):
+            self._plan_dirty = False
+            return
+        self._plan_key = key
+        self._plan_dirty = True
+        try:
+            self.query_one("#plan-state", Static).update("editando…")
+        except NoMatches:
+            pass
+        if self._plan_timer is not None:
+            try:
+                self._plan_timer.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self._plan_timer = self.set_timer(0.9, self._debounce_plan_save)
+
+    def _debounce_plan_save(self) -> None:
+        self.run_worker(self._save_plan_current(), exclusive=False)
+
+    async def action_save_plan(self) -> None:
+        await self._save_plan_current(force=True)
+        self._set_status(f"Plan guardado para {self._plan_key or 'la fila'}.")
+
+    async def action_send_plan_pi(self) -> None:
+        it = self.current_row()
+        if not it:
+            self._set_status("Selecciona una fila para enviar su plan a pi.")
+            return
+        await self._save_plan_current()
+        plan_text = self._plan_text_for_row(it)
+        if not plan_text:
+            self._set_status("Escribe primero en el PLAN qué hay que hacer con esta fila.")
+            self._focus_window("win-plan")
+            return
+        self._open_agent_pane(self._row_with_task_notes(it), self._selected_targets(), plan_text)
 
     def _build_news_rows(self) -> list[dict[str, Any]]:
         ov = self.overview_data or {}
@@ -1383,6 +1545,7 @@ class HomeOfficeModernApp(App[None]):
         w_list = self.query_one("#win-list", Vertical)
         right_col = self.query_one("#right-col", Vertical)
         w_detail = self.query_one("#win-detail", Vertical)
+        w_plan = self.query_one("#win-plan", Vertical)
         w_pi = self.query_one("#win-pi", Vertical)
         compact_tabs = self.query_one("#compact-tabs", Horizontal)
 
@@ -1398,8 +1561,9 @@ class HomeOfficeModernApp(App[None]):
         w_list.set_class(self.zoomed and self.focused_win != "win-list", "zoom-hidden")
         right_col.set_class(self.zoomed and self.focused_win == "win-list", "zoom-hidden")
         w_detail.set_class(self.zoomed and self.focused_win != "win-detail", "zoom-hidden")
+        w_plan.set_class(self.zoomed and self.focused_win != "win-plan", "zoom-hidden")
 
-        for win in (w_list, w_detail, w_pi):
+        for win in (w_list, w_detail, w_plan, w_pi):
             win.set_class(win.id == self.focused_win, "focused-win")
 
         mode_lbl = "ZOOM" if self.zoomed else ("PI" if self.pi_open else "TUIOS")
@@ -1419,6 +1583,7 @@ class HomeOfficeModernApp(App[None]):
         self._render_action_strip()
         self._render_table()
         await self._render_detail()
+        await self._render_plan_pane()
         self._set_status(self.status_msg)
 
     def _render_topbar(self) -> None:
@@ -1619,7 +1784,7 @@ class HomeOfficeModernApp(App[None]):
         elif key == "edit":
             await self.action_edit_or_applied()
         elif key == "pi":
-            self.action_work_with_pi()
+            await self.action_work_with_pi()
         elif key == "search":
             self.action_open_search()
         elif key == "filter":
@@ -2269,6 +2434,8 @@ class HomeOfficeModernApp(App[None]):
             self.query_one("#main-table", DataTable).focus()
         elif win_id == "win-detail":
             self.query_one("#detail-scroll", VerticalScroll).focus()
+        elif win_id == "win-plan":
+            self.query_one("#plan-input", TextArea).focus()
         elif win_id == "win-pi" and self.pi_open:
             self.query_one("#pi-term").focus()
 
@@ -2279,7 +2446,7 @@ class HomeOfficeModernApp(App[None]):
         cur = widget
         while cur is not None:
             cid = getattr(cur, "id", None)
-            if cid in ("win-list", "win-detail", "win-pi"):
+            if cid in ("win-list", "win-detail", "win-plan", "win-pi"):
                 if self.focused_win != cid:
                     self.focused_win = cid
                     self._apply_layout_classes()
@@ -2287,7 +2454,7 @@ class HomeOfficeModernApp(App[None]):
             cur = getattr(cur, "parent", None)
 
     def _window_cycle(self) -> list[str]:
-        wins = ["win-list", "win-detail"]
+        wins = ["win-list", "win-detail", "win-plan"]
         if self.pi_open:
             wins.append("win-pi")
         return wins
@@ -2376,6 +2543,7 @@ class HomeOfficeModernApp(App[None]):
             self.selected_keys[self.tab] = self._row_key(self.tab, rows[event.cursor_row])
             self._persist_state()
             await self._render_detail()
+            await self._render_plan_pane()
 
     async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if self._rebuilding or event.data_table.id != "main-table":
@@ -3144,20 +3312,26 @@ class HomeOfficeModernApp(App[None]):
         }
 
     def _row_with_task_notes(self, it: dict[str, Any]) -> dict[str, Any]:
-        """Copy of the row with its append-only task notes embedded for pi."""
+        """Copy of the row with append-only task notes and its live work plan."""
         row = dict(it)
         if self._row_kind(it) == "task":
             tid = str(it.get("id"))
             row["task_notes"] = list((self.tasks_data.get("notes_map") or {}).get(tid) or [])
+        plan = self._plan_text_for_row(it)
+        if plan:
+            row["work_plan"] = plan
         return row
 
-    def action_work_with_pi(self) -> None:
+    async def action_work_with_pi(self) -> None:
         it = self.current_row()
         if not it:
             self._set_status("Selecciona una fila para trabajar con pi.")
             return
-        # Clean real terminal in the docked workspace slot (no modal/popup).
-        self._open_agent_pane(self._row_with_task_notes(it), self._selected_targets(), "")
+        await self._save_plan_current()
+        # Clean real terminal in the docked workspace slot; the plan is handed to
+        # pi as its first instruction when present.
+        plan = self._plan_text_for_row(it)
+        self._open_agent_pane(self._row_with_task_notes(it), self._selected_targets(), plan)
 
     def action_work_with_pi_popup(self) -> None:
         """The previous RPC console as a floating popup (Alt+P)."""
@@ -3183,7 +3357,7 @@ class HomeOfficeModernApp(App[None]):
         self.push_screen(
             PiConsoleModal(
                 work_dir=work_dir,
-                instruction="",
+                instruction=self._plan_text_for_row(it),
                 label=title,
                 detail=detail,
             )
@@ -3192,9 +3366,12 @@ class HomeOfficeModernApp(App[None]):
     async def _start_agent_panel(self, work_dir: Path, instruction: str, title: str, detail: str) -> None:
         panel = self.query_one("#win-pi", PiTerminal)
         self.pi_open = True
+        self._pi_work_dir = str(work_dir)
         self._apply_layout_classes()
         self._set_status(
-            f"pi listo en el terminal inferior · {title[:40]} · escribe dentro · Alt+Z zoom · Esc Esc al cockpit"
+            f"pi trabajando en el terminal inferior · {title[:40]} · Alt+Z zoom · Esc Esc al cockpit"
+            if instruction.strip()
+            else f"pi listo en el terminal inferior · {title[:40]} · escribe dentro · Alt+Z zoom · Esc Esc al cockpit"
         )
         await panel.start(work_dir=work_dir, instruction=instruction, label=title, detail=detail)
         try:
@@ -3204,6 +3381,9 @@ class HomeOfficeModernApp(App[None]):
 
     def _open_agent_pane(self, it: dict[str, Any], targets: list[dict[str, str]], instruction: str) -> None:
         pi_bin = shutil.which("pi") or "pi"
+        it = dict(it)
+        if instruction.strip():
+            it["work_plan"] = instruction.strip()
         view = self._agent_view_context(it)
         work_dir = _agent_context_dir(self.tab, it, targets, view=view)
         title = str(it.get("title") or it.get("plain") or it.get("subject") or "fila")[:40]
@@ -3227,8 +3407,27 @@ class HomeOfficeModernApp(App[None]):
         ]
         mode = (os.environ.get("HO_AGENT_MODE") or "internal").strip().lower()
         if mode in ("internal", "panel", "tui", ""):
+            panel = self.query_one("#win-pi", PiTerminal)
+            same_session = panel.running and self._pi_work_dir == str(work_dir)
+            if same_session and instruction.strip():
+                # Keep the running pi conversation: send the new brief to it
+                # instead of restarting and losing its work.
+                self.pi_open = True
+                self._apply_layout_classes()
+                short = " ".join(instruction.strip().split())[:260]
+                line = (
+                    f"Nuevo encargo en INSTRUCTION.md y AGENTS.md (fila: {title}): {short} "
+                    "— léelo y ejecútalo; si falta algo, pregunta antes de suponer."
+                )
+                if panel.send_line(line):
+                    self._set_status("pi sigue en la misma sesión: encargo enviado. Alt+Z zoom · Esc Esc al cockpit.")
+                    try:
+                        self._focus_window("win-pi")
+                    except Exception:
+                        pass
+                    return
             self.run_worker(
-                self._start_agent_panel(work_dir, instruction, title, " · ".join(detail_parts)),
+                self._start_agent_panel(work_dir, prompt or instruction, title, " · ".join(detail_parts)),
                 exclusive=False,
             )
             return
@@ -3324,7 +3523,9 @@ class HomeOfficeModernApp(App[None]):
             ("Seleccionar fila (Espacio)", "Marcar/desmarcar la fila para acciones en lote", lambda: self.run_worker(self.action_toggle_select())),
             ("Limpiar selección (Esc)", "Deseleccionar todas las filas", lambda: self.run_worker(self.action_clear_selection())),
             ("Leer / No leer (m)", "Alternar leído/no leído en la fila o selección", lambda: self.run_worker(self.action_toggle_read())),
-            ("Abrir pi en terminal (p)", "Terminal real de pi en el panel inferior con el contexto exacto de la fila", self.action_work_with_pi),
+            ("Abrir pi en terminal (p)", "Terminal real de pi en el panel inferior con el contexto y el PLAN de la fila", lambda: self.run_worker(self.action_work_with_pi())),
+            ("Guardar PLAN (Ctrl+S)", "Guardar el plan/encargo de la fila enfocada", lambda: self.run_worker(self.action_save_plan())),
+            ("Enviar PLAN a pi (Alt+Enter)", "Guardar el plan y hacer que pi lo ejecute en una sesión persistente", lambda: self.run_worker(self.action_send_plan_pi())),
             ("Abrir pi en ventana flotante (Alt+P)", "Consola RPC flotante de pi con streaming y campos de texto", self.action_work_with_pi_popup),
             ("Clasificar proyecto / Classify (c)", "Asignar BTEB, Aperto, ambos o sector", self.action_classify_row),
             ("Foco global de proyecto / Scope (P)", "Ciclar foco Todos → BTEB → Aperto", lambda: self.run_worker(self.action_cycle_scope())),
@@ -3403,7 +3604,11 @@ class HomeOfficeModernApp(App[None]):
         elif bid == "act-edit":
             await self.action_edit_or_applied()
         elif bid == "act-pi":
-            self.action_work_with_pi()
+            await self.action_work_with_pi()
+        elif bid == "plan-save":
+            self.run_worker(self.action_save_plan(), exclusive=False)
+        elif bid == "plan-send":
+            self.run_worker(self.action_send_plan_pi(), exclusive=False)
 
     async def on_widget_clicked(self, event: WidgetClicked) -> None:
         await self._handle_click_id(event.control_id)
