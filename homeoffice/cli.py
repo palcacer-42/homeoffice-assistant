@@ -907,6 +907,12 @@ def main(argv: list[str] | None = None) -> int:
                     all_waiting = db.list_waiting_tasks()
                     tasks = open_tasks + due_waiting
                     quiet_waiting = max(0, len(all_waiting) - len(due_waiting))
+                # Latest task_notes (Pedro's instructions/decisions) travel with every
+                # list row so the next office shift cannot act on a stale state without
+                # seeing the note. Full history stays in `ho task notes <id>`.
+                note_map = db.task_notes_map([int(t["id"]) for t in tasks], limit=3)
+                for t in tasks:
+                    t["task_notes"] = note_map.get(int(t["id"]), [])
                 if not args.json:
                     if not tasks:
                         msg = "No Waiting-For items." if args.waiting else "No open personal office tasks."
@@ -927,6 +933,9 @@ def main(argv: list[str] | None = None) -> int:
                             if (t.get("notes") or "").strip():
                                 for line in t["notes"].strip().splitlines():
                                     print(f"      → {line}")
+                            for n in t.get("task_notes") or []:
+                                stamp = str(n.get("created_at") or "")[:16].replace("T", " ")
+                                print(f"      📝 {stamp} {n.get('author') or '—'}: {n.get('body') or ''}")
                     if quiet_waiting:
                         print(f"({quiet_waiting} future Waiting-For item(s) hidden — see: ho task list --waiting)")
                     return 0
