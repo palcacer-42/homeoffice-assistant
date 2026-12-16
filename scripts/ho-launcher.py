@@ -521,13 +521,34 @@ def find_local_app() -> str:
     return ""
 
 
-def api_reachable(url: str, timeout: float = 1.5) -> bool:
-    """Quick health check against the Pi :4003 server."""
+def _web_auth_header(app_dir: str = "") -> str:
+    """Basic auth for :4003 from env or the local app's config.json (never the Brain)."""
+    user = os.environ.get("HOMEOFFICE_WEB_USER", "")
+    passwd = os.environ.get("HOMEOFFICE_WEB_PASS", "")
+    if not passwd and app_dir:
+        try:
+            cfg = json.loads((Path(app_dir) / "config.json").read_text(encoding="utf-8"))
+            web = cfg.get("web") or {}
+            user = user or str(web.get("user") or "")
+            passwd = passwd or str(web.get("pass") or "")
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+    if not passwd:
+        return ""
+    return "Basic " + base64.b64encode(f"{user}:{passwd}".encode()).decode()
+
+
+def api_reachable(url: str, timeout: float = 1.5, auth_header: str = "") -> tuple[bool, int]:
+    """Health check against :4003. A 401 still means the server is up (auth required)."""
+    headers = {"Authorization": auth_header} if auth_header else {}
+    req = urllib.request.Request(f"{url.rstrip('/')}/health", headers=headers)
     try:
-        with urllib.request.urlopen(f"{url.rstrip('/')}/health", timeout=timeout) as resp:
-            return int(getattr(resp, "status", 200)) == 200
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(getattr(resp, "status", 200)) == 200, int(getattr(resp, "status", 200))
+    except urllib.error.HTTPError as exc:
+        return exc.code in (200, 401, 403), int(exc.code)
     except (urllib.error.URLError, OSError, TimeoutError, ValueError):
-        return False
+        return False, 0
 
 
 def launch_modern(ho_py: str, app_dir: str, api_url: str, extra_args: list[str]) -> int:
@@ -546,8 +567,18 @@ def _launch_tui(rest: list[str], *, force_modern: bool = False) -> int:
         ho_py = find_ho_python()
         app_dir = find_local_app()
         api_url = os.environ.get("HOMEOFFICE_API_URL", DEFAULT_API_URL)
-        if ho_py and app_dir and (want_modern or api_reachable(api_url)):
-            return launch_modern(ho_py, app_dir, api_url, clean_rest)
+        reachable, status = False, 0
+        if ho_py and app_dir:
+            reachable, status = api_reachable(api_url, auth_header=_web_auth_header(app_dir))
+            if reachable:
+                if status == 401:
+                    print(
+                        "(Modern TUI: :4003 requires Basic auth — set web.user/web.pass in "
+                        "config.json or HOMEOFFICE_WEB_USER/HOMEOFFICE_WEB_PASS; refusing to "
+                        "downgrade to classic curses)",
+                        file=sys.stderr,
+                    )
+                return launch_modern(ho_py, app_dir, api_url, clean_rest)
         if want_modern:
             print(
                 "(Modern TUI unavailable — falling back to classic Pi curses)",
