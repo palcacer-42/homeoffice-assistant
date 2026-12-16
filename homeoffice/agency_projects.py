@@ -35,7 +35,7 @@ CATEGORY_SCOPE = {
 }
 
 # Files that are reference manuals rather than live project sheets.
-_SKIP_NAME_PARTS = ("manual", "readme", "plantilla", "index")
+_SKIP_NAME_PARTS = ("manual", "readme", "plantilla", "index", "crm", "kontakte", "prompt", "presentacion", "italien-db", "manifesto")
 
 _CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[([ xX~])\]\s+(.*)$")
 _STATUS_LINE_RE = re.compile(
