@@ -638,6 +638,20 @@ def _mail_bits(mail: dict[str, Any]) -> list[str]:
 # ── renderizado ───────────────────────────────────────────────────────────────
 
 
+def _load_mail_archive_summary(out_dir: Path) -> dict[str, Any] | None:
+    """Resumen sin PII del archivo de correo (Apple Mail + BTEB), si existe."""
+    p = out_dir / "mail" / "MAIL-ARCHIVE-SUMMARY.json"
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "messages" in data and "conversations" in data:
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def build_newsletter(
     cfg: dict[str, Any],
     db: Any = None,
@@ -660,6 +674,7 @@ def build_newsletter(
     mail_bteb = _latest_mail(out_dir / "mail", day, "MAIL-BTEB-*.md")
     mstatus = mailmod.mail_status(cfg, db)
     contacts_sum = load_contacts_summary(cfg)
+    mail_archive_sum = _load_mail_archive_summary(out_dir)
     recent_work = analyze_recent_work(shared_dir, db, day)
     ragu_intel = collect_ragu_intel(shared_dir, cfg)
     proj_states = collect_project_states(shared_dir, db, cfg, mstatus)
@@ -1015,6 +1030,28 @@ def build_newsletter(
             "- **Cómo aprovecharlo:** `ho contacts plan` · `ho contacts list --bucket propose --warmth A+`",
         ]
 
+    if mail_archive_sum:
+        am = mail_archive_sum.get("messages") or {}
+        ac = mail_archive_sum.get("conversations") or {}
+        ak = mail_archive_sum.get("contacts") or {}
+        nb = ", ".join(f"{k}:{v}" for k, v in (ak.get("new_by_bucket") or {}).items())
+        ap = ", ".join(f"{k}:{v}" for k, v in (ac.get("awaiting_by_project") or {}).items())
+        lines += [
+            f"### Archivo de correo (Apple Mail + BTEB · {am.get('total', 0):,} mensajes · "
+            f"{am.get('min_year', '?')}–{am.get('max_year', '?')} · solo local)",
+            f"- **Conversaciones:** {ac.get('total', 0):,} · {ac.get('multi_message', 0):,} con varios mensajes · "
+            f"{ac.get('active_365d', 0):,} activas en 12 meses · {ac.get('active_90d', 0):,} en 90 días",
+            f"- **Esperando respuesta:** {ac.get('awaiting_reply_365d', 0):,} (12 meses) · "
+            f"{ac.get('awaiting_reply_90d', 0):,} (90 días) — por proyecto: {ap}",
+            f"- **Contactos:** {ak.get('unique_seen', 0):,} direcciones · {ak.get('personal', 0):,} personales · "
+            f"{ak.get('newsletter_senders', 0):,} remitentes de newsletter · "
+            f"{ak.get('matched_existing_vault', 0):,} ya en la bóveda 15a",
+            f"- **Candidatos nuevos (sin bóveda):** {ak.get('new_candidates_total', 0):,} ({nb}) · "
+            f"{ak.get('new_active_2023_2026', 0):,} activos 2023–2026 · {ak.get('new_music_signal', 0):,} con señal musical · "
+            f"{ak.get('new_bteb_isolated', 0):,} BTEB aislado",
+            "- **Cómo aprovecharlo:** `ragu ask mail \"...\"` · informe local `data/mail_archive/INFORME_MAIL_ARCHIVE.md`",
+        ]
+
     if shifts_prev:
         lines.append("### Turnos automáticos de la oficina")
         lines += [f"- _{s}_" for s in shifts_prev[:4]]
@@ -1042,6 +1079,7 @@ def build_newsletter(
         "mail_bteb": (mail_bteb or {}).get("path"),
         "ragu_docs": ragu_intel.get("docs_indexed", 0),
         "contacts_summary": bool(contacts_sum),
+        "mail_archive_summary": bool(mail_archive_sum),
     }
     if write:
         path = write_markdown(out_dir / "newsletter" / f"{day.isoformat()}.md", md)
