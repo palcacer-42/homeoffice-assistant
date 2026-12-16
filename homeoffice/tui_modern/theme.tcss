@@ -381,7 +381,7 @@ Screen {
 }
 
 /* Apple-grade Markdown typography */
-#detail-md, #quick-md, #nl-md, #doctor-md, #contacts-md {
+#detail-md, #quick-md, #nl-md, #doctor-md, #contacts-md, #fv-md {
     background: #181825;
     color: #cdd6f4;
     padding: 0;
@@ -586,6 +586,26 @@ ModalScreen {
     max-width: 90%;
     height: auto;
     max-height: 28;
+}
+
+/* Floating read-only document viewer: scrollable, wrapped, never clipped. */
+.modal-win.file-win {
+    width: 88%;
+    max-width: 140;
+    height: 88%;
+    max-height: 52;
+}
+
+.file-hidden {
+    display: none;
+}
+
+#fv-code {
+    background: #181825;
+    color: #cdd6f4;
+    text-wrap: wrap;
+    text-overflow: fold;
+    padding: 0 1;
 }
 
 /* Note editor: a real multi-line field with visible destination. */

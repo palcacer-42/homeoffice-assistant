@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, Markdown, RichLog, Select, Static, TextArea
 
 from rich.markup import escape as _esc
+from rich.text import Text
 
 from .client import APIError, HomeOfficeAPI
 
@@ -153,6 +154,108 @@ class QuickModal(_BaseModal):
             win.border_subtitle = "W/Esc cerrar"
             with VerticalScroll(classes="modal-scroll"):
                 yield Markdown(self.markdown, id="quick-md")
+
+
+class FileViewerModal(_BaseModal):
+    """Read-only floating document viewer with proper wrapping and scroll.
+
+    Opened from project cards, recent work, tasks and any file target. Fetches
+    the document through `/api/file` so it works identically on the Pi and on a
+    client machine without needing a Rex round-trip.
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Cerrar"),
+        Binding("q", "close", "Cerrar"),
+        Binding("j", "scroll_down", show=False),
+        Binding("k", "scroll_up", show=False),
+        Binding("pagedown", "page_down", show=False),
+        Binding("pageup", "page_up", show=False),
+        Binding("g", "scroll_top", show=False),
+        Binding("G", "scroll_bottom", show=False),
+        Binding("r", "reload", "Recargar"),
+    ]
+
+    def __init__(self, api: HomeOfficeAPI, path: str, *, line: int = 0, title: str = "") -> None:
+        super().__init__()
+        self.api = api
+        self.path = str(path or "")
+        self.line = max(0, int(line or 0))
+        self._title = title or Path(self.path).name or "documento"
+        self._raw = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="fv-win", classes="modal-win file-win") as win:
+            win.border_title = f"VISOR · {self._title[:60]}"
+            win.border_subtitle = "j/k · PgUp/PgDn · g/G · r recargar · Esc cerrar"
+            with VerticalScroll(id="fv-scroll", classes="modal-scroll"):
+                yield Markdown("Cargando…", id="fv-md")
+                yield Static("", id="fv-code", markup=False)
+            with Horizontal(classes="modal-footer"):
+                yield Button("↻ Recargar (r)", id="fv-reload", variant="primary")
+                yield Button("Cerrar (Esc)", id="fv-close")
+
+    async def on_mount(self) -> None:
+        await self._load()
+
+    async def _load(self) -> None:
+        md = self.query_one("#fv-md", Markdown)
+        code = self.query_one("#fv-code", Static)
+        win = self.query_one("#fv-win", Vertical)
+        try:
+            data = await asyncio.to_thread(self.api.get_file, self.path)
+        except APIError as exc:
+            md.remove_class("file-hidden")
+            code.add_class("file-hidden")
+            await md.update(f"**No se pudo abrir el documento:** `{exc}`")
+            return
+        self._raw = str(data.get("content") or "")
+        name = str(data.get("name") or self._title)
+        win.border_title = f"VISOR · {name[:52]} · {data.get('lines', 0)} líneas"
+        if data.get("markdown"):
+            code.add_class("file-hidden")
+            md.remove_class("file-hidden")
+            await md.update(self._raw or "_Archivo vacío._")
+        else:
+            md.add_class("file-hidden")
+            code.remove_class("file-hidden")
+            code.update(Text(self._raw or "(archivo vacío)"))
+        if self.line > 1:
+            self.call_after_refresh(self._scroll_to_line)
+
+    def _scroll_to_line(self) -> None:
+        sc = self.query_one("#fv-scroll", VerticalScroll)
+        sc.scroll_to(y=max(0, self.line - 2), animate=False)
+
+    def _scroll(self, delta: int) -> None:
+        self.query_one("#fv-scroll", VerticalScroll).scroll_relative(y=delta, animate=False)
+
+    def action_scroll_down(self) -> None:
+        self._scroll(1)
+
+    def action_scroll_up(self) -> None:
+        self._scroll(-1)
+
+    def action_page_down(self) -> None:
+        self._scroll(12)
+
+    def action_page_up(self) -> None:
+        self._scroll(-12)
+
+    def action_scroll_top(self) -> None:
+        self.query_one("#fv-scroll", VerticalScroll).scroll_home(animate=False)
+
+    def action_scroll_bottom(self) -> None:
+        self.query_one("#fv-scroll", VerticalScroll).scroll_end(animate=False)
+
+    async def action_reload(self) -> None:
+        await self._load()
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "fv-reload":
+            await self._load()
+        elif event.button.id == "fv-close":
+            self.dismiss(None)
 
 
 class ChatModal(_BaseModal):
@@ -1378,22 +1481,28 @@ HELP_MARKDOWN = """
 - **0..9** o clic en la barra lateral: cambiar de escritorio directamente (`0:Noticias`, `1:Hoy`, `2:Correo`, `3:AFAM`, `4:BTEB`, `5:Aperto`, `6:Tareas`, `7:Espina`, `8:Dev`, `9:Brain`).
 - **Tab / h / l** o clic en ventana: ciclar foco entre **Lista**, **Detalle** y **Terminal pi**.
 - **j / k / ↑ / ↓**: mover selección o desplazar detalle.
+- **Espacio**: seleccionar / deseleccionar la fila (modo selección múltiple, marca `▣`). **Esc** limpia la selección.
+- **m**: marcar como leído / no leído (por fila o para todas las filas seleccionadas). En el correo funciona igual que en un cliente de correo.
 - **z**: zoom del panel con foco (en el terminal pi usa **Alt+Z**).
 - **b**: mostrar u ocultar la barra lateral (escritorios, acciones del **panel activo** y herramientas). La sección **PANEL** del rail cambia con cada escritorio: muestra las acciones disponibles con su atajo y se pueden pulsar con el ratón.
 - **W**: abrir/cerrar **Pulso y decisiones** como ventana flotante (popup).
 - **/**: filtrar la vista por texto · **Ctrl+U**: limpiar búsqueda.
-- **Ctrl+P / Espacio / : / M**: abrir la paleta de comandos difusa (ES/EN).
+- **Ctrl+P / : / M**: abrir la paleta de comandos difusa (ES/EN).
 
 ## Espacios de proyecto y filtros (`f`)
 - **0:Noticias**: resumen de hoy, estado de ambos correos (Gmail + BTEB), análisis de ayer por proyecto y hallazgos de `ragu` & embeddings (`f`: Todo / Ayer / Proyectos / Correo / ragu).
 - **2:Correo**: muestra ambos buzones (`Gmail` y `BTEB` en ámbar) con fecha exacta y estado de sincronización.
-- **3:AFAM · 4:BTEB · 5:Aperto**: unifican **Tareas + Correo + Radar** (y **Johann** en BTEB) con cortafuegos estricto (`f` filtra por subtipo).
+- **3:AFAM · 4:BTEB · 5:Aperto**: cada agencia abre en **Proyectos** (`f`: Proyectos / Reciente / Tareas / Correo / Johann / Radar / Todo):
+  - **Proyectos**: una fila por documento vivo de `PROJECTS/` con su **Stand**, avance de checkboxes, notas y últimos cambios. El detalle muestra la lista de tareas del proyecto.
+  - **Reciente**: trabajo de ayer y hoy filtrado por agencia.
+  - **Tareas**: tareas abiertas y en espera de esa agencia.
 
-## Acciones sobre la fila seleccionada
-- **Enter / o**: abrir enlace en navegador o archivo en visor flotante Rex (`ho view`).
-- **y**: copiar URL · **s**: destacar ★ · **d**: descartar · **x**: marcar hecho / respondido.
-- **a**: anotar (append-only en Tareas/Hoy/Brain) · **n**: nueva tarea · **e**: editar / marcar aplicado.
-- **w**: pendiente / en espera (si esperas a alguien, se reabre sola cuando llega su correo; si ya está en espera, reabre) · **c**: clasificar proyecto (BTEB · Aperto · ambos · sector).
+## Acciones sobre la fila o selección múltiple
+- **Espacio** selecciona filas; las acciones siguientes se aplican a **todas las seleccionadas**:
+  **m** leer/no leer · **s** destacar · **d** descartar · **x** hecho/respondido · **w** pendiente · **c** clasificar proyecto · **e** aplicar/editar.
+- **Enter / o**: abrir archivo en **ventana flotante desplazable** (`j/k`, `PgUp/PgDn`, `g/G`, `r` recargar, `Esc` cerrar); las URLs se abren en el navegador.
+- **Alt+O**: abrir el archivo en el visor externo Rex (`ho view`) si se prefiere.
+- **y**: copiar URL · **a**: anotar (append-only en Tareas/Hoy/Brain) · **n**: nueva tarea.
 - **P**: foco global de proyecto (`Todos → BTEB → Aperto`).
 - **f / t / v**: filtro · orden · mostrar descartados / en espera.
 - **r**: recargar vista · **U**: deshacer último cambio · **u**: actualización en segundo plano.

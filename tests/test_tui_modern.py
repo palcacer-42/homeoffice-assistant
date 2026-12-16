@@ -151,12 +151,26 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("4")
                 await pilot.pause(0.1)
                 self.assertEqual(app.tab, "bteb")
+                self.assertEqual(app.ws_filt("bteb"), "projects")
                 bteb_kinds = {r.get("_row_kind") for r in app.view_rows["bteb"]}
-                self.assertIn("task", bteb_kinds)
-                self.assertIn("shared", bteb_kinds)
-                self.assertIn("radar", bteb_kinds)
+                self.assertIn("project", bteb_kinds)
                 # Hard firewall: Aperto task must never appear in BTEB tab
                 self.assertFalse(any(r.get("title") == "Preparar dosier" for r in app.view_rows["bteb"]))
+                # Cycle to tasks, mail, shared and radar subtabs.
+                await pilot.press("f")
+                await pilot.press("f")
+                await pilot.pause(0.1)
+                self.assertEqual(app.ws_filt("bteb"), "tasks")
+                self.assertIn("task", {r.get("_row_kind") for r in app.view_rows["bteb"]})
+                await pilot.press("f")
+                await pilot.press("f")
+                await pilot.pause(0.1)
+                self.assertEqual(app.ws_filt("bteb"), "shared")
+                self.assertIn("shared", {r.get("_row_kind") for r in app.view_rows["bteb"]})
+                await pilot.press("f")
+                await pilot.pause(0.1)
+                self.assertEqual(app.ws_filt("bteb"), "radar")
+                self.assertIn("radar", {r.get("_row_kind") for r in app.view_rows["bteb"]})
 
                 await pilot.click("#rail-tab-tasks")
                 await pilot.pause(0.1)
@@ -258,11 +272,9 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.05)
                 self.assertEqual(app.tab, "bteb")
 
-                # Select the radar row on BTEB (tasks & shared items precede radar)
-                await pilot.press("f")
-                await pilot.press("f")
-                await pilot.press("f")
-                await pilot.press("f")
+                # Select the radar row on BTEB by cycling to the radar subtab.
+                for _ in range(5):
+                    await pilot.press("f")
                 await pilot.pause(0.1)
                 self.assertEqual(app.ws_filt("bteb"), "radar")
                 self.assertEqual(app.view_rows["bteb"][0]["_row_kind"], "radar")
@@ -377,6 +389,68 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(type(app.screen).__name__, "NoteModal")
                 await pilot.press("escape")
                 await pilot.pause(0.1)
+
+    async def test_projects_section_read_unread_multiselect_and_file_viewer(self) -> None:
+        app = HomeOfficeModernApp(api_url=self.api_url, initial_tab="bteb")
+        with mock.patch("homeoffice.web.check_muscle", return_value={"muscle_online": False}):
+            async with app.run_test(size=(120, 36)) as pilot:
+                await asyncio.wait_for(app._ready_event.wait(), timeout=5.0)
+                await pilot.pause(0.08)
+                self.assertEqual(app.tab, "bteb")
+                self.assertEqual(app.ws_filt("bteb"), "projects")
+                project_rows = [r for r in app.view_rows["bteb"] if r.get("_row_kind") == "project"]
+                self.assertTrue(project_rows)
+                card = project_rows[0]
+                self.assertIn("status", card)
+                self.assertTrue(any("Confirmar concierto Potsdam" in t["text"] for t in card.get("tasks") or []))
+                # Detail shows the project Stand + its checklist.
+                lines: list[str] = []
+                app._append_project_detail(lines, card)
+                detail = "\n".join(lines)
+                self.assertIn("Stand", detail)
+                self.assertIn("Confirmar concierto Potsdam", detail)
+
+                # Space selects the current row; m toggles read/unread in batch.
+                await pilot.press("space")
+                await pilot.pause(0.08)
+                key = app._entity_key(card)
+                self.assertIn(key, app.selected_rows)
+                self.assertEqual(app._active_selected_count(), 1)
+                await pilot.press("m")
+                await pilot.pause(0.2)
+                self.assertEqual(app.reads_map.get(key), "unread")
+                await pilot.press("m")
+                await pilot.pause(0.2)
+                self.assertEqual(app.reads_map.get(key), "read")
+
+                # Enter opens the scrollable floating document viewer.
+                await pilot.press("enter")
+                await pilot.pause(0.2)
+                self.assertEqual(type(app.screen).__name__, "FileViewerModal")
+                await pilot.pause(0.15)
+                self.assertIn("Confirmar concierto Potsdam", str(app.screen._raw))
+                await pilot.press("escape")
+                await pilot.pause(0.08)
+
+            # Multi-select on the global tasks tab: select both, mark unread, complete both.
+            app2 = HomeOfficeModernApp(api_url=self.api_url, initial_tab="tasks")
+            async with app2.run_test(size=(120, 36)) as pilot:
+                await asyncio.wait_for(app2._ready_event.wait(), timeout=5.0)
+                await pilot.pause(0.08)
+                self.assertGreaterEqual(len(app2.view_rows["tasks"]), 2)
+                await pilot.press("space")
+                await pilot.press("j")
+                await pilot.press("space")
+                await pilot.pause(0.08)
+                self.assertEqual(app2._active_selected_count(), 2)
+                keys = [app2._entity_key(r) for r in app2.view_rows["tasks"][:2]]
+                await pilot.press("m")
+                await pilot.pause(0.2)
+                for k in keys:
+                    self.assertEqual(app2.reads_map.get(k), "unread")
+                await pilot.press("x")
+                await pilot.pause(0.2)
+                self.assertEqual(len(app2.view_rows["tasks"]), 0)
 
     async def test_responsive_narrow_and_stacked_layouts(self) -> None:
         app = HomeOfficeModernApp(api_url=self.api_url)

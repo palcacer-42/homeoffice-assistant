@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS runs (
     muscle_used     TEXT DEFAULT '',
     stats_json      TEXT DEFAULT '{}'
 );
+
+-- Generic read/unread marks for any cockpit row (mail, radar, task, project,
+-- recent work, brain line). `mark_key` is the canonical entity key
+-- (`item:12`, `task:7`, `project:PROJECTS/ApertoArtists.md`, ...).
+CREATE TABLE IF NOT EXISTS read_marks (
+    mark_key    TEXT PRIMARY KEY,
+    state       TEXT NOT NULL,          -- read | unread
+    marked_at   TEXT NOT NULL
+);
 """
 
 
@@ -155,6 +164,35 @@ class Database:
         if "item_project" not in item_cols:
             self.conn.execute("ALTER TABLE items ADD COLUMN item_project TEXT DEFAULT ''")
         self.conn.commit()
+
+    def set_read_mark(self, mark_key: str, state: str) -> bool:
+        """Persist a read/unread override for one cockpit row ('' clears it)."""
+        key = str(mark_key or "").strip()[:300]
+        if not key:
+            return False
+        val = str(state or "").strip().lower()
+        if val in ("read", "unread"):
+            self.conn.execute(
+                "INSERT INTO read_marks (mark_key, state, marked_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(mark_key) DO UPDATE SET state = excluded.state, marked_at = excluded.marked_at",
+                (key, val, utc_now()),
+            )
+        else:
+            self.conn.execute("DELETE FROM read_marks WHERE mark_key = ?", (key,))
+        self.conn.commit()
+        return True
+
+    def set_read_marks(self, mark_keys: list[str], state: str) -> int:
+        """Batch variant used by multi-select in the cockpit."""
+        n = 0
+        for key in mark_keys:
+            if self.set_read_mark(str(key), state):
+                n += 1
+        return n
+
+    def read_marks_map(self) -> dict[str, str]:
+        rows = self.conn.execute("SELECT mark_key, state FROM read_marks").fetchall()
+        return {str(r["mark_key"]): str(r["state"]) for r in rows}
 
     def close(self) -> None:
         self.conn.close()

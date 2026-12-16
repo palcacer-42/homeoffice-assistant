@@ -71,12 +71,75 @@ def map_remote_brain_path(raw_path: str) -> tuple[str, bool]:
     return text, False
 
 
+def _local_reads_file() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    import socket as _socket
+    host = (_socket.gethostname() or "host").split(".")[0]
+    return Path(base) / "homeoffice" / f"reads-{host}.json"
+
+
+def _local_reads_load() -> dict[str, str]:
+    p = _local_reads_file()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items() if v in ("read", "unread")}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _local_reads_save(marks: dict[str, str]) -> None:
+    p = _local_reads_file()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(marks, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _local_projects_payload() -> dict[str, Any]:
+    from .. import agency_projects as agproj
+
+    shared = local_brain_shared()
+    if shared is None:
+        return {"projects": [], "by_scope": {}, "recent": {}, "counts": {}}
+    projects = agproj.list_projects(shared)
+    by_scope = {
+        s: [p for p in projects if p.get("scope") == s]
+        for s in (*agproj.SCOPES, "other")
+    }
+    return {
+        "generated_at": "local",
+        "projects": projects,
+        "by_scope": by_scope,
+        "recent": {},
+        "counts": {
+            s: {
+                "projects": len(by_scope.get(s) or []),
+                "open_tasks": sum(int((p.get("progress") or {}).get("open") or 0) for p in by_scope.get(s) or []),
+            }
+            for s in (*agproj.SCOPES, "other")
+        },
+    }
+
+
 class HomeOfficeAPI:
     """Thin JSON client talking to ``homeoffice-serve`` (:4003)."""
 
     def __init__(self, base_url: str = "http://127.0.0.1:4003", timeout: float = 6.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._auth_header = ""
+        try:
+            import base64 as _b64
+            import os as _os
+            from ..config import load_config as _load_config
+            _web = (_load_config().get("web") or {})
+            _u = _os.environ.get("HOMEOFFICE_WEB_USER", "") or str(_web.get("user") or "")
+            _p = _os.environ.get("HOMEOFFICE_WEB_PASS", "") or str(_web.get("pass") or "")
+            if _p:
+                self._auth_header = "Basic " + _b64.b64encode(f"{_u}:{_p}".encode()).decode()
+        except Exception:  # noqa: BLE001
+            self._auth_header = ""
 
     def _request(
         self,
@@ -89,6 +152,8 @@ class HomeOfficeAPI:
         url = f"{self.base_url}{path}"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         headers = {"Accept": "application/json"}
+        if self._auth_header:
+            headers["Authorization"] = self._auth_header
         if payload is not None:
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -150,6 +215,75 @@ class HomeOfficeAPI:
 
     def get_tasks(self) -> dict[str, Any]:
         return dict(self._request("/api/tasks"))
+
+    def get_projects(self, scope: str = "") -> dict[str, Any]:
+        q = urllib.parse.urlencode({"scope": scope}) if scope else ""
+        try:
+            return dict(self._request(f"/api/projects?{q}" if q else "/api/projects", timeout=10.0))
+        except APIError:
+            # Older Pi backend: compute from the synced local Brain.
+            return _local_projects_payload()
+
+    def get_reads(self) -> dict[str, Any]:
+        try:
+            return dict(self._request("/api/reads"))
+        except APIError:
+            return {"marks": _local_reads_load()}
+
+    def set_read_state(self, keys: list[str], state: str) -> dict[str, Any]:
+        try:
+            return dict(
+                self._request("/api/reads", method="POST", payload={"keys": list(keys), "state": state})
+            )
+        except APIError:
+            marks = _local_reads_load()
+            for k in keys:
+                key = str(k or "").strip()
+                if not key:
+                    continue
+                if state in ("read", "unread"):
+                    marks[key] = state
+                else:
+                    marks.pop(key, None)
+            _local_reads_save(marks)
+            return {"ok": True, "updated": len(keys), "marks": marks}
+
+    def get_file(self, path: str) -> dict[str, Any]:
+        q = urllib.parse.urlencode({"path": path})
+        try:
+            return dict(self._request(f"/api/file?{q}", timeout=8.0))
+        except APIError as exc:
+            resolved, is_local = map_remote_brain_path(path)
+            target = Path(resolved) if is_local else None
+            if target is None or not target.is_file():
+                shared = local_brain_shared()
+                raw = str(path or "").replace("\\", "/")
+                if shared is not None and "/SHARED/" in raw:
+                    rel = raw.split("/SHARED/", 1)[1].lstrip("/")
+                    cand = shared / rel
+                    if cand.is_file():
+                        target = cand
+            if target is None or not target.is_file():
+                raise exc
+            low = target.as_posix().lower()
+            if any(part in low for part in ("/secrets/", "auth.json", "/.ssh/", "config.json")):
+                raise exc
+            try:
+                if target.stat().st_size > 2_000_000:
+                    raise APIError("archivo demasiado grande para el visor (máx 2 MB)")
+                content = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as os_exc:
+                raise APIError(str(os_exc)) from os_exc
+            from datetime import date as _date
+            return {
+                "ok": True,
+                "path": str(target),
+                "name": target.name,
+                "content": content,
+                "lines": len(content.splitlines()),
+                "mtime": _date.fromtimestamp(target.stat().st_mtime).isoformat(),
+                "markdown": target.suffix.lower() in (".md", ".markdown", ".txt"),
+            }
 
     def add_task(
         self,

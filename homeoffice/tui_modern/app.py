@@ -26,9 +26,10 @@ from textual.css.query import NoMatches
 from textual.widgets import DataTable, Input, Markdown, Static
 
 from .. import mail as mailmod
+from .. import agency_projects as agproj
 from .. import panes
 from .. import projects as projmod
-from .client import APIError, HomeOfficeAPI, map_remote_brain_path
+from .client import APIError, HomeOfficeAPI, local_brain_shared, map_remote_brain_path
 from .commands import HomeOfficeCommandProvider
 from .modals import (
     ChatModal,
@@ -38,6 +39,7 @@ from .modals import (
     ContactsModal,
     DocSearchModal,
     DoctorModal,
+    FileViewerModal,
     HelpModal,
     NewsletterModal,
     NoteModal,
@@ -88,9 +90,11 @@ NEWS_FILTER_LABELS = {
 }
 MAIL_FILTERS = ("all", "top", "starred")
 MAIL_FILTER_LABELS = {"all": "Todos", "top": "Prioritarios", "starred": "Marcados"}
-BTEB_WS_FILTERS = ("all", "tasks", "mail", "shared", "radar")
-AP_AFAM_WS_FILTERS = ("all", "tasks", "mail", "radar")
+BTEB_WS_FILTERS = ("projects", "recent", "tasks", "mail", "shared", "radar", "all")
+AP_AFAM_WS_FILTERS = ("projects", "recent", "tasks", "mail", "radar", "all")
 WS_FILTER_LABELS = {
+    "projects": "Proyectos",
+    "recent": "Trabajo reciente",
     "all": "Todo",
     "tasks": "Tareas",
     "mail": "Correo",
@@ -103,7 +107,15 @@ SORT_LABELS = {"smart": "Relevancia", "deadline": "Plazo", "newest": "Recientes"
 SORT_SHORT = {"smart": "Smart", "deadline": "Plazo", "newest": "Nuevo", "score": "Score"}
 NEWS_FILTER_SHORT = {"all": "Todo", "yesterday": "Ayer", "projects": "Proy", "mail": "Correo", "ragu": "ragu"}
 MAIL_FILTER_SHORT = {"all": "Todos", "top": "Prio", "starred": "★"}
-WS_FILTER_SHORT = {"all": "Todo", "tasks": "Tareas", "mail": "Correo", "shared": "Johann", "radar": "Radar"}
+WS_FILTER_SHORT = {
+    "projects": "Proy",
+    "recent": "Reciente",
+    "all": "Todo",
+    "tasks": "Tareas",
+    "mail": "Correo",
+    "shared": "Johann",
+    "radar": "Radar",
+}
 SPINE_FILTER_SHORT = {"active": "Activa", "task": "Tareas", "lead": "Leads", "title": "Títulos", "document": "Docs"}
 DEV_FILTER_SHORT = {"all": "Todo", "server": "Serv", "repo": "Repos", "news": "News"}
 BRAIN_FILTER_SHORT = {"all": "Abierto", "stale": ">14d"}
@@ -111,6 +123,7 @@ FILTER_SHORT = {"top": "Top", "all": "Todos", "starred": "★"}
 RAIL_CONTEXT_ACTIONS = (
     "open",
     "star",
+    "read",
     "done",
     "dismiss",
     "wait",
@@ -124,6 +137,7 @@ RAIL_CONTEXT_ACTIONS = (
     "hidden",
     "reload",
 )
+SCOPE_TAB = {"bteb": "bteb", "aperto": "aperto", "academic": "afam"}
 SPINE_FILTERS = ("active", "task", "lead", "title", "document")
 SPINE_FILTER_LABELS = {
     "active": "Cola activa",
@@ -279,6 +293,10 @@ def _kind_cell(kind: str) -> Text:
         return Text("JOHANN", style="bold #fab387")
     if k == "ESTADO":
         return Text("ESTADO", style="bold #89dceb")
+    if k == "PROYECTO":
+        return Text("PROY", style="bold #89dceb")
+    if k == "RECIENTE":
+        return Text("RECIEN", style="bold #94e2d5")
     if k == "RADAR":
         return Text("RADAR", style="#a6adc8")
     return Text(k[:6], style="#bac2de")
@@ -503,7 +521,9 @@ class HomeOfficeModernApp(App[None]):
         Binding("g", "open_workspaces", "Escritorios", show=False),
         Binding("W", "toggle_quick", "Panel rápido", show=False),
         Binding("ctrl+p", "command_palette", "Comandos", priority=True, show=False),
-        Binding("space", "command_palette", "Comandos", show=False),
+        Binding("space", "toggle_select", "Seleccionar", show=False),
+        Binding("m", "toggle_read", "Leer/No leer", show=False),
+        Binding("alt+o", "open_external", "Abrir externo", show=False),
         Binding(":", "command_palette", "Comandos", show=False),
         Binding("M", "command_palette", "Comandos", show=False),
         Binding("slash", "open_search", "Buscar", show=False),
@@ -584,6 +604,9 @@ class HomeOfficeModernApp(App[None]):
         self.spine_data: dict[str, Any] = {}
         self.dev_data: dict[str, Any] = {}
         self.brain_data: dict[str, Any] = {}
+        self.projects_data: dict[str, Any] = {}
+        self.reads_map: dict[str, str] = {}
+        self.selected_rows: set[str] = set()
 
         self.view_rows: dict[str, list[dict[str, Any]]] = {t: [] for t in TABS}
         self.selected_keys: dict[str, str] = {}
@@ -734,6 +757,7 @@ class HomeOfficeModernApp(App[None]):
                         yield ActionChip("+ Notas", id="act-note", classes="act-chip")
                         yield ActionChip("pi · Agente", id="act-pi", classes="act-chip")
                         yield ActionChip("★", id="act-star", classes="act-chip")
+                        yield ActionChip("● Leer", id="act-read", classes="act-chip")
                         yield ActionChip("✕", id="act-dismiss", classes="act-chip")
                         yield ActionChip("⇄ Proy", id="act-proj", classes="act-chip")
                         yield ActionChip("✎ Editar", id="act-edit", classes="act-chip")
@@ -801,6 +825,76 @@ class HomeOfficeModernApp(App[None]):
             return f"{rk}:{row.get('id') or row.get('title') or ''}"
         return str(row.get("id") if row.get("id") is not None else row.get("title") or "")
 
+    def _entity_key(self, it: dict[str, Any] | None) -> str:
+        """Stable key across views for selection and read/unread marks."""
+        if not it:
+            return ""
+        rk = self._row_kind(it)
+        if rk == "project":
+            return f"project:{it.get('rel_path') or it.get('id') or it.get('title')}"
+        if rk in ("task", "today"):
+            return f"task:{it.get('id')}"
+        if rk in ("mail", "radar"):
+            return f"item:{it.get('id')}"
+        if rk == "shared":
+            return f"shared:{it.get('id')}"
+        if rk == "status":
+            return f"status:{it.get('id') or it.get('title')}"
+        if rk == "recent":
+            return f"recent:{it.get('source') or ''}:{it.get('headline') or it.get('title')}"
+        if self.tab == "brain":
+            return f"brain:{it.get('line')}"
+        if self.tab == "spine":
+            return f"spine:{it.get('uid') or it.get('id')}"
+        if self.tab == "dev":
+            return f"dev:{it.get('section')}:{it.get('title')}"
+        if self.tab == "news":
+            return f"news:{it.get('key') or it.get('title')}"
+        return f"{rk}:{it.get('id') if it.get('id') is not None else it.get('title')}"
+
+    def _natural_unread(self, it: dict[str, Any] | None) -> bool:
+        if not it:
+            return False
+        rk = self._row_kind(it)
+        if rk == "mail":
+            kws = it.get("matched_keywords") or []
+            if isinstance(kws, str):
+                kws = [kws]
+            return "unread" in kws or str(it.get("title") or "").startswith("RESPONDER")
+        return False
+
+    def _is_unread(self, it: dict[str, Any] | None) -> bool:
+        if not it:
+            return False
+        key = self._entity_key(it)
+        mark = self.reads_map.get(key)
+        if mark == "read":
+            return False
+        if mark == "unread":
+            return True
+        return self._natural_unread(it)
+
+    def _decorate_title(self, it: dict[str, Any], text: Any) -> str:
+        prefix = ""
+        if self._entity_key(it) in self.selected_rows:
+            prefix += "▣ "
+        if self._is_unread(it):
+            prefix += "● "
+        return prefix + str(text or "")
+
+    def _target_rows(self) -> list[dict[str, Any]]:
+        rows = self.view_rows.get(self.tab) or []
+        if self.selected_rows:
+            picked = [r for r in rows if self._entity_key(r) in self.selected_rows]
+            if picked:
+                return picked
+        cur = self.current_row()
+        return [cur] if cur else []
+
+    def _active_selected_count(self) -> int:
+        rows = self.view_rows.get(self.tab) or []
+        return sum(1 for r in rows if self._entity_key(r) in self.selected_rows)
+
     def current_row(self) -> dict[str, Any] | None:
         rows = self.view_rows.get(self.tab) or []
         if not rows:
@@ -842,6 +936,8 @@ class HomeOfficeModernApp(App[None]):
                 tasks_data,
                 spine_data,
                 brain_data,
+                projects_data,
+                reads_data,
             ) = await asyncio.gather(
                 _call(self.api.get_status),
                 _call(self.api.get_today),
@@ -858,6 +954,8 @@ class HomeOfficeModernApp(App[None]):
                 _call(self.api.get_tasks),
                 _call(self.api.get_spine, self.spine_filt),
                 _call(self.api.get_brain, stale_only=self.brain_filt == "stale", query=self.query),
+                _call(self.api.get_projects),
+                _call(self.api.get_reads),
             )
             self.status_data = status_data
             self.today_data = today_data
@@ -875,6 +973,9 @@ class HomeOfficeModernApp(App[None]):
             self.tasks_data = tasks_data
             self.spine_data = spine_data
             self.brain_data = brain_data
+            self.projects_data = projects_data if isinstance(projects_data, dict) else {}
+            self._attach_recent()
+            self.reads_map = dict((reads_data or {}).get("marks") or {})
         except APIError as exc:
             self._set_status(f"Error conectando con :4003 → {exc}")
         finally:
@@ -948,10 +1049,31 @@ class HomeOfficeModernApp(App[None]):
                     self.api.get_brain, stale_only=self.brain_filt == "stale", query=self.query
                 )
             self.status_data = await asyncio.to_thread(self.api.get_status)
+            if self.tab in ("news", "academic", "bteb", "aperto", "tasks"):
+                self.projects_data = await asyncio.to_thread(self.api.get_projects)
+                self._attach_recent()
+            reads = await asyncio.to_thread(self.api.get_reads)
+            self.reads_map = dict((reads or {}).get("marks") or {})
         except APIError as exc:
             self._set_status(f"Error recargando vista: {exc}")
         self._rebuild_views()
         await self._render_all()
+
+    def _attach_recent(self) -> None:
+        """Fill recent work from the overview when the backend did not (old Pi)."""
+        recent = self.projects_data.get("recent") or {}
+        if any(recent.get(k) for k in ("bteb", "aperto", "afam", "other")):
+            return
+        shared = local_brain_shared()
+        overview = self.overview_data or {}
+        if shared is None or not overview:
+            return
+        try:
+            self.projects_data["recent"] = agproj.recent_work_by_scope(
+                overview.get("yesterday_by_project") or {}, shared
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _build_news_rows(self) -> list[dict[str, Any]]:
         ov = self.overview_data or {}
@@ -1074,6 +1196,17 @@ class HomeOfficeModernApp(App[None]):
             "targets": [{"kind": "file", "value": "HOMEOFFICE/office/AFAM-LIUTO.md"}],
         })
 
+        # General projects (HomeCloud, HomeOffice, Webpage, Gaming, …) — never
+        # hidden just because they do not belong to an agency.
+        for card in (self.projects_data.get("by_scope") or {}).get("other") or []:
+            row = dict(card)
+            row["key"] = f"news:proj-other:{card.get('rel_path')}"
+            row["_row_kind"] = "project"
+            row["section"] = "projects"
+            row["badge"] = "PROY"
+            row["area"] = "General"
+            rows.append(row)
+
         nf = self.news_filt
         if nf != "all":
             rows = [r for r in rows if r.get("section") == nf]
@@ -1082,18 +1215,40 @@ class HomeOfficeModernApp(App[None]):
         return rows
 
     def _build_project_workspace_rows(self, tab: str) -> list[dict[str, Any]]:
-        """Unify open tasks, project mail, shared TODOs (BTEB), and radar with strict firewall."""
+        """Unify projects, recent work, tasks, mail, shared TODOs and radar (strict firewall)."""
         sub = self.ws_filt(tab)
+        scope = SCOPE_TAB.get(tab, tab)
         rows: list[dict[str, Any]] = []
         all_tasks = [
             *(self.tasks_data.get("due_waiting") or []),
+            *((self.tasks_data.get("parked_waiting") or []) if self.show_waiting else []),
             *(self.tasks_data.get("open") or []),
         ]
 
+        # 0. Projects section — live project cards parsed from PROJECTS/*.md
+        if sub in ("all", "projects"):
+            cards = (self.projects_data.get("by_scope") or {}).get(scope)
+            if cards is None:
+                cards = [p for p in (self.projects_data.get("projects") or []) if p.get("scope") == scope]
+            for card in cards or []:
+                row = dict(card)
+                row["_row_kind"] = "project"
+                row["badge"] = "PROYECTO"
+                rows.append(row)
+
+        # 0b. Recent work section (yesterday + today) for this agency
+        if sub in ("all", "recent"):
+            recent = (self.projects_data.get("recent") or {}).get(scope) or []
+            for ent in recent[:40]:
+                row = dict(ent)
+                row["_row_kind"] = "recent"
+                row["badge"] = "RECIENTE"
+                rows.append(row)
+
         # 1. Status card for AFAM
-        if tab == "academic":
+        if tab == "academic" and sub in ("all", "projects"):
             afam_p = ((self.overview_data.get("projects") or {}).get("afam") or {})
-            if sub in ("all",):
+            if afam_p:
                 rows.append({
                     "id": "afam-liuto-status",
                     "_row_kind": "status",
@@ -1420,6 +1575,7 @@ class HomeOfficeModernApp(App[None]):
         elif tab == "brain":
             acts += [("open", "o", "Abrir"), ("done", "x", "Hecho"), ("note", "a", "Notas"), ("pi", "p", "pi · Agente")]
 
+        acts.append(("read", "m", "Leer/No leer"))
         acts.append(("search", "/", "Buscar"))
         if tab == "news":
             acts.append(("filter", "f", f"Filtro: {NEWS_FILTER_SHORT[self.news_filt]}"))
@@ -1448,6 +1604,8 @@ class HomeOfficeModernApp(App[None]):
             self.action_open_selected()
         elif key == "star":
             await self.action_star_item()
+        elif key == "read":
+            await self.action_toggle_read()
         elif key == "done":
             await self.action_complete_row()
         elif key == "dismiss":
@@ -1478,9 +1636,9 @@ class HomeOfficeModernApp(App[None]):
         self.query_one("#dock-active", Static).update(f"{TAB_LABELS[self.tab]} ({cnt})")
         w = self.size.width or 120
         keys_txt = (
-            "g:Escritorios · 0-9:Vista · Tab:Foco · z:Zoom · W:Pulso · p:pi · /:Buscar"
+            "g:Escritorios · 0-9:Vista · Tab:Foco · z:Zoom · W:Pulso · p:pi · /:Buscar · Espacio:Elegir · m:Leer"
             if w >= 100
-            else "g:Ir · z:Zoom · W:Pulso · p:pi · /:Buscar"
+            else "g:Ir · z:Zoom · W:Pulso · p:pi · /:Buscar · ␣:Elegir"
         )
         self.query_one("#dock-keys", Static).update(keys_txt)
 
@@ -1488,27 +1646,28 @@ class HomeOfficeModernApp(App[None]):
         current = self.current_row() or {}
         is_task_row = self._row_kind(current) == "task"
         spec: dict[str, tuple[str, ...]] = {
-            "news": ("act-open", "act-pi"),
-            "today": ("act-open", "act-done", "act-note", "act-pi"),
-            "mail": ("act-open", "act-star", "act-done", "act-dismiss", "act-pi"),
-            "academic": ("act-open", "act-star", "act-done", "act-dismiss", "act-note", "act-pi"),
-            "bteb": ("act-open", "act-star", "act-done", "act-dismiss", "act-note", "act-proj", "act-pi"),
-            "aperto": ("act-open", "act-star", "act-done", "act-dismiss", "act-note", "act-proj", "act-pi"),
+            "news": ("act-open", "act-read", "act-pi"),
+            "today": ("act-open", "act-done", "act-read", "act-note", "act-pi"),
+            "mail": ("act-open", "act-star", "act-read", "act-done", "act-dismiss", "act-pi"),
+            "academic": ("act-open", "act-star", "act-read", "act-done", "act-dismiss", "act-note", "act-pi"),
+            "bteb": ("act-open", "act-star", "act-read", "act-done", "act-dismiss", "act-note", "act-proj", "act-pi"),
+            "aperto": ("act-open", "act-star", "act-read", "act-done", "act-dismiss", "act-note", "act-proj", "act-pi"),
             # The four stable task verbs stay visible for every task row.
-            "tasks": ("act-done", "act-wait", "act-note", "act-pi"),
-            "spine": ("act-open", "act-proj", "act-pi"),
-            "dev": ("act-open", "act-pi"),
-            "brain": ("act-open", "act-done", "act-note", "act-pi"),
+            "tasks": ("act-done", "act-wait", "act-read", "act-note", "act-pi"),
+            "spine": ("act-open", "act-read", "act-proj", "act-pi"),
+            "dev": ("act-open", "act-read", "act-pi"),
+            "brain": ("act-open", "act-done", "act-read", "act-note", "act-pi"),
         }
         visible = set(spec.get(self.tab, ("act-open", "act-pi")))
         if is_task_row:
-            # Task rows always expose exactly the four workflow verbs.
-            visible = {"act-done", "act-wait", "act-note", "act-pi"}
+            # Task rows always expose exactly the four workflow verbs (+ read).
+            visible = {"act-done", "act-wait", "act-read", "act-note", "act-pi"}
         done_chip = self.query_one("#act-done", ActionChip)
         dismiss_chip = self.query_one("#act-dismiss", ActionChip)
         wait_chip = self.query_one("#act-wait", ActionChip)
         note_chip = self.query_one("#act-note", ActionChip)
         pi_chip = self.query_one("#act-pi", ActionChip)
+        read_chip = self.query_one("#act-read", ActionChip)
         if self.tab == "mail":
             done_chip.update("✓ Resp")
             dismiss_chip.update("✕ Desc")
@@ -1521,10 +1680,13 @@ class HomeOfficeModernApp(App[None]):
         wait_chip.update("↺ Reabrir" if current.get("status") == "waiting" else "◷ Pendiente")
         note_chip.update("+ Notas")
         pi_chip.update("pi · Agente")
+        sel_n = self._active_selected_count()
+        read_chip.update(f"● Leer ({sel_n})" if sel_n else ("● Leído" if self._is_unread(current) else "○ No leer"))
 
         all_ids = (
             "act-open",
             "act-star",
+            "act-read",
             "act-done",
             "act-dismiss",
             "act-note",
@@ -1550,7 +1712,11 @@ class HomeOfficeModernApp(App[None]):
         rows = self.view_rows.get(self.tab) or []
         w_list = self.query_one("#win-list", Vertical)
         w_list.border_title = f"{TAB_LABELS[self.tab].upper()} · {len(rows)}"
-        w_list.border_subtitle = "j/k · Enter · z"
+        sel_n = self._active_selected_count()
+        sub = "j/k · Espacio: elegir · m: leer/no leer · Enter · z"
+        if sel_n:
+            sub = f"▣ {sel_n} seleccionados · m: leer/no leer · Esc: limpiar · Enter"
+        w_list.border_subtitle = sub
 
         tbl = self.query_one("#main-table", DataTable)
         hint = self.query_one("#empty-hint", Static)
@@ -1566,7 +1732,7 @@ class HomeOfficeModernApp(App[None]):
                     tbl.add_row(
                         str(it.get("badge") or "")[:8],
                         _trunc(it.get("area") or "—", 10),
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "today":
@@ -1579,7 +1745,7 @@ class HomeOfficeModernApp(App[None]):
                         Text("✓", style="#a6e3a1") if it.get("done") else Text("•", style="#5eead4"),
                         _proj_cell(it.get("project")),
                         Text(due[:5], style="#f9e2af" if due != "—" else "#6c7086"),
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "mail":
@@ -1587,9 +1753,9 @@ class HomeOfficeModernApp(App[None]):
                 tw = max(12, avail - 31)
                 tbl.add_columns("Est", "Cta", "Fec", "Remit.", "Asunto")
                 for idx, it in enumerate(rows):
-                    st = {"starred": "★", "approved": "✓", "applied": "✓", "dismissed": "✕"}.get(
-                        str(it.get("user_state") or ""), "·"
-                    )
+                    st = "●" if self._is_unread(it) else {
+                        "starred": "★", "approved": "✓", "applied": "✓", "dismissed": "✕"
+                    }.get(str(it.get("user_state") or ""), "·")
                     src = str(it.get("source") or "gmail")
                     cta = Text("BTEB", style="bold #f9e2af") if src == "bteb" else Text("Gmail", style="#94e2d5")
                     fec = str(it.get("published_at") or "")[5:10] or "—"
@@ -1598,7 +1764,7 @@ class HomeOfficeModernApp(App[None]):
                         cta,
                         fec,
                         _trunc(it.get("institution") or "—", 8),
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab in ("academic", "bteb", "aperto"):
@@ -1607,7 +1773,17 @@ class HomeOfficeModernApp(App[None]):
                 tbl.add_columns("·", "Tipo", "Pts", "Plz", "Título")
                 for idx, it in enumerate(rows):
                     rk = str(it.get("_row_kind") or "radar")
-                    if rk == "task":
+                    if rk == "project":
+                        prog = it.get("progress") or {}
+                        st = "▸"
+                        pts = f"{prog.get('open', 0)}/{prog.get('total', 0)}"[:4]
+                        plz = str(it.get("updated") or "")[5:10] or "—"
+                    elif rk == "recent":
+                        st = "●" if self._is_unread(it) else "◦"
+                        pts = str(it.get("when") or "")[:4] or "—"
+                        src_p = str(it.get("source") or "")
+                        plz = "doc" if src_p.endswith(".md") else "—"
+                    elif rk == "task":
                         st = "◷" if it.get("status") == "waiting" else "•"
                         pts = f"#{it.get('id')}"[:4]
                         plz = str(it.get("due_date") or "")[5:10] or "—"
@@ -1620,9 +1796,9 @@ class HomeOfficeModernApp(App[None]):
                         pts = "42.5"
                         plz = "—"
                     else:
-                        st = {"starred": "★", "approved": "✓", "applied": "✓", "dismissed": "✕"}.get(
-                            str(it.get("user_state") or ""), "·"
-                        )
+                        st = "●" if self._is_unread(it) else {
+                            "starred": "★", "approved": "✓", "applied": "✓", "dismissed": "✕"
+                        }.get(str(it.get("user_state") or ""), "·")
                         pts = (
                             str(it["ai_score"])
                             if it.get("ai_score") is not None
@@ -1634,7 +1810,7 @@ class HomeOfficeModernApp(App[None]):
                         _kind_cell(str(it.get("badge") or rk)),
                         pts[:4],
                         plz[:5],
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "tasks":
@@ -1648,7 +1824,7 @@ class HomeOfficeModernApp(App[None]):
                         f"{mark}#{it.get('id')}"[:4],
                         _proj_cell(it.get("project")),
                         Text(due[:5], style="#f9e2af" if due != "—" else "#6c7086"),
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "spine":
@@ -1660,7 +1836,7 @@ class HomeOfficeModernApp(App[None]):
                         _proj_cell(it.get("project")),
                         str(it.get("kind") or "")[:5],
                         str(it.get("status") or "")[:6],
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "dev":
@@ -1671,7 +1847,7 @@ class HomeOfficeModernApp(App[None]):
                     tbl.add_row(
                         str(it.get("badge") or "INFO")[:8],
                         str(it.get("section") or "").upper()[:4],
-                        _trunc(it.get("title"), tw),
+                        _trunc(self._decorate_title(it, it.get("title")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
             elif self.tab == "brain":
@@ -1683,7 +1859,7 @@ class HomeOfficeModernApp(App[None]):
                     tbl.add_row(
                         f"{age}d" if age is not None else "?",
                         _proj_cell(it.get("project") or "—"),
-                        _trunc(it.get("plain") or it.get("text"), tw),
+                        _trunc(self._decorate_title(it, it.get("plain") or it.get("text")), tw),
                         key=self._row_key(self.tab, it) or str(idx),
                     )
 
@@ -1799,6 +1975,50 @@ class HomeOfficeModernApp(App[None]):
             lines += ["", f"**Siguiente paso:** _{it['ai_next_action']}_"]
         if it.get("url"):
             lines += ["", f"**URL:** {it['url']}"]
+
+    def _append_project_detail(self, lines: list[str], it: dict[str, Any]) -> None:
+        prog = it.get("progress") or {}
+        key = self._entity_key(it)
+        unread = "● NO LEÍDO · " if self._is_unread(it) else ""
+        sel = "▣ SELECCIONADO · " if key in self.selected_rows else ""
+        lines.append(f"### {sel}{unread}{it.get('title')}")
+        lines.append(
+            f"**Stand:** {it.get('status') or '—'}\n\n"
+            f"**Lista:** {prog.get('done', 0)}/{prog.get('total', 0)} hechas · "
+            f"**Abiertas:** {prog.get('open', 0)} · **Actualizado:** {str(it.get('updated') or '—')[:16].replace('T', ' ')}"
+        )
+        lines.append(f"**Archivo:** `{it.get('rel_path') or it.get('path') or '—'}`")
+        tasks = it.get("tasks") or []
+        lines += ["", f"#### Tareas del proyecto ({len(tasks)})"]
+        if tasks:
+            for t in tasks[:40]:
+                mark = "✓" if t.get("done") else ("◷" if t.get("waiting") else "☐")
+                lines.append(f"- {mark} {t.get('text')}")
+            if len(tasks) > 40:
+                lines.append(f"- … y {len(tasks) - 40} más en el archivo")
+        else:
+            lines.append("_Sin checkboxes en el documento; pulsa `o` para abrirlo._")
+        notes = it.get("notes") or []
+        if notes:
+            lines += ["", "#### Notas"]
+            lines.extend(f"- {n}" for n in notes[:8])
+        recent = it.get("recent") or []
+        if recent:
+            lines += ["", "#### Últimos cambios"]
+            for r in recent[:4]:
+                lines.append(f"- `{r.get('date')}` {r.get('headline')}")
+        lines += ["", "_Pulsa `o` para abrir el documento en la ventana flotante desplazable · `p` para trabajar con pi · `a` para anotar._"]
+
+    def _append_recent_detail(self, lines: list[str], it: dict[str, Any]) -> None:
+        sel = "▣ SELECCIONADO · " if self._entity_key(it) in self.selected_rows else ""
+        lines.append(f"### {sel}{it.get('title')}")
+        when = "hoy" if it.get("when") == "hoy" else "ayer"
+        lines.append(f"**Cuándo:** {when}  ·  **Área:** {it.get('area') or '—'}")
+        if it.get("source"):
+            lines.append(f"**Fuente:** `{it.get('source')}`")
+        for hl in it.get("highlights") or []:
+            lines.append(f"- {hl}")
+        lines += ["", "_Pulsa `o` para abrir el documento fuente en la ventana flotante._"]
 
     async def _render_detail(self) -> None:
         w_detail = self.query_one("#win-detail", Vertical)
@@ -1921,6 +2141,8 @@ class HomeOfficeModernApp(App[None]):
                     lines.append(f"**Tareas:** {len(st.get('open_tasks') or [])} · **Bandi activos:** {st.get('radar_count', 0)}")
                     for t in (st.get("open_tasks") or [])[:10]:
                         lines.append(f"- T#{t['id']} {t['title']} ({t.get('due_date') or '—'})")
+            elif rk == "project":
+                self._append_project_detail(lines, it)
         elif self.tab == "today":
             lines.append(f"### {'✓ ' if it.get('done') else ''}{it.get('title')}")
             lines.append(
@@ -1947,7 +2169,11 @@ class HomeOfficeModernApp(App[None]):
             self._append_mail_detail(lines, it)
         elif self.tab in ("academic", "bteb", "aperto"):
             rk = str(it.get("_row_kind") or "radar")
-            if rk == "task":
+            if rk == "project":
+                self._append_project_detail(lines, it)
+            elif rk == "recent":
+                self._append_recent_detail(lines, it)
+            elif rk == "task":
                 self._append_task_detail(lines, it)
             elif rk == "mail":
                 self._append_mail_detail(lines, it)
@@ -2132,6 +2358,8 @@ class HomeOfficeModernApp(App[None]):
     async def action_tab_idx(self, idx: int) -> None:
         if not (0 <= idx < len(TABS)):
             return
+        if idx != self.tab_idx:
+            self.selected_rows.clear()
         self.tab_idx = idx
         self._persist_state()
         if self.tab == "dev" and not self.dev_data:
@@ -2178,6 +2406,53 @@ class HomeOfficeModernApp(App[None]):
             if bar.has_class("visible"):
                 await self.action_clear_search()
                 event.stop()
+            elif self.selected_rows:
+                await self.action_clear_selection()
+                event.stop()
+
+    async def action_toggle_select(self) -> None:
+        it = self.current_row()
+        if not it:
+            return
+        key = self._entity_key(it)
+        if not key:
+            return
+        if key in self.selected_rows:
+            self.selected_rows.discard(key)
+        else:
+            self.selected_rows.add(key)
+        self._render_table()
+        self._render_action_strip()
+        n = self._active_selected_count()
+        self._set_status(
+            f"▣ {n} seleccionados · m leer/no leer · x hecho · d descartar · Esc limpiar"
+            if n
+            else "Selección limpia."
+        )
+
+    async def action_clear_selection(self) -> None:
+        self.selected_rows.clear()
+        self._render_table()
+        self._render_action_strip()
+        self._set_status("Selección limpia.")
+
+    async def action_toggle_read(self) -> None:
+        rows = self._target_rows()
+        keys = [self._entity_key(r) for r in rows if self._entity_key(r)]
+        if not keys:
+            self._set_status("Nada que marcar en esta vista.")
+            return
+        any_unread = any(self._is_unread(r) for r in rows)
+        state = "read" if any_unread else "unread"
+        try:
+            res = await asyncio.to_thread(self.api.set_read_state, keys, state)
+            self.reads_map = dict((res or {}).get("marks") or self.reads_map)
+            self._rebuild_views()
+            await self._render_all()
+            lbl = "leídos" if state == "read" else "no leídos"
+            self._set_status(f"{len(keys)} marcados como {lbl}.")
+        except APIError as exc:
+            self._set_status(f"Error marcando lectura: {exc}")
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "search-input":
@@ -2284,74 +2559,72 @@ class HomeOfficeModernApp(App[None]):
 
     # -------------------------------------------------------- Mutations + Undo
     async def action_star_item(self) -> None:
-        if self.tab not in DESK_TABS:
-            return
-        it = self.current_row()
-        if not it or self._row_kind(it) not in ("mail", "radar"):
+        rows = [r for r in self._target_rows() if self._row_kind(r) in ("mail", "radar")]
+        if not rows:
             self._set_status("Destacar solo aplica a correos y noticias del radar.")
             return
-        prev = str(it.get("user_state") or "new")
-        new_state = "new" if prev == "starred" else "starred"
+        all_starred = all(str(r.get("user_state") or "new") == "starred" for r in rows)
+        new_state = "new" if all_starred else "starred"
         try:
-            await asyncio.to_thread(self.api.set_item_state, int(it["id"]), new_state)
-            self.undo_stack.append(("item", int(it["id"]), prev))
+            for it in rows:
+                prev = str(it.get("user_state") or "new")
+                await asyncio.to_thread(self.api.set_item_state, int(it["id"]), new_state)
+                self.undo_stack.append(("item", int(it["id"]), prev))
             self.undo_stack = self.undo_stack[-20:]
             await self.reload_current_tab()
-            self._set_status(f"#{it['id']} → {new_state} (U deshace)")
+            self._set_status(f"{len(rows)} → {new_state} (U deshace)")
         except APIError as exc:
             self._set_status(f"Error: {exc}")
 
     async def action_dismiss_item(self) -> None:
-        if self.tab not in DESK_TABS:
-            return
-        it = self.current_row()
-        if not it or self._row_kind(it) not in ("mail", "radar"):
+        rows = [r for r in self._target_rows() if self._row_kind(r) in ("mail", "radar")]
+        if not rows:
             self._set_status("Descartar solo aplica a correos y noticias del radar.")
             return
-        prev = str(it.get("user_state") or "new")
         try:
-            await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "dismissed")
-            self.undo_stack.append(("item", int(it["id"]), prev))
+            for it in rows:
+                prev = str(it.get("user_state") or "new")
+                await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "dismissed")
+                self.undo_stack.append(("item", int(it["id"]), prev))
             self.undo_stack = self.undo_stack[-20:]
             await self.reload_current_tab()
-            self._set_status(f"#{it['id']} descartado (U deshace)")
+            self._set_status(f"{len(rows)} descartados (U deshace)")
         except APIError as exc:
             self._set_status(f"Error: {exc}")
 
     async def action_complete_row(self) -> None:
-        it = self.current_row()
-        if not it:
+        rows = self._target_rows()
+        if not rows:
             return
-        rk = self._row_kind(it)
+        done_n = 0
         try:
-            if self.tab == "today":
-                res = await asyncio.to_thread(self.api.toggle_today, int(it["id"]))
+            for it in rows:
+                rk = self._row_kind(it)
+                if self.tab == "today":
+                    res = await asyncio.to_thread(self.api.toggle_today, int(it["id"]))
+                    done_n += 1
+                elif rk == "mail":
+                    prev = str(it.get("user_state") or "new")
+                    await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "applied")
+                    self.undo_stack.append(("item", int(it["id"]), prev))
+                    done_n += 1
+                elif rk == "radar":
+                    prev = str(it.get("user_state") or "new")
+                    await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "approved")
+                    self.undo_stack.append(("item", int(it["id"]), prev))
+                    done_n += 1
+                elif rk == "task":
+                    await asyncio.to_thread(self.api.done_task, int(it["id"]))
+                    self.undo_stack.append(("task", int(it["id"]), "open"))
+                    done_n += 1
+                elif self.tab == "brain":
+                    res = await asyncio.to_thread(self.api.done_brain, int(it["line"]))
+                    if res.get("ok"):
+                        done_n += 1
+            self.undo_stack = self.undo_stack[-20:]
+            if done_n:
                 await self.reload_current_tab()
-                self._set_status(f"{'Marcada' if res.get('done') else 'Reabierta'}: {it.get('title')}")
-            elif rk == "mail":
-                prev = str(it.get("user_state") or "new")
-                await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "applied")
-                self.undo_stack.append(("item", int(it["id"]), prev))
-                await self.reload_current_tab()
-                self._set_status(f"Correo #{it['id']} marcado como respondido (U deshace)")
-            elif rk == "radar":
-                prev = str(it.get("user_state") or "new")
-                await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "approved")
-                self.undo_stack.append(("item", int(it["id"]), prev))
-                await self.reload_current_tab()
-                self._set_status(f"#{it['id']} aprobado (U deshace)")
-            elif rk == "task":
-                await asyncio.to_thread(self.api.done_task, int(it["id"]))
-                self.undo_stack.append(("task", int(it["id"]), "open"))
-                await self.reload_current_tab()
-                self._set_status(f"Completada T#{it['id']} (U deshace)")
-            elif self.tab == "brain":
-                res = await asyncio.to_thread(self.api.done_brain, int(it["line"]))
-                if res.get("ok"):
-                    await self.reload_current_tab()
-                    self._set_status(f"Línea {it['line']} marcada [x] en TASKS.md")
-                else:
-                    self._set_status(f"Error: {res.get('error')}")
+                self._set_status(f"{done_n} filas marcadas como hechas/respondidas (U deshace)")
             else:
                 self._set_status("Esta fila es de solo lectura (pulsa o para abrir).")
         except APIError as exc:
@@ -2457,17 +2730,21 @@ class HomeOfficeModernApp(App[None]):
             self._set_status(f"Error creando tarea: {exc}")
 
     async def action_edit_or_applied(self) -> None:
-        it = self.current_row()
-        if not it:
+        rows = self._target_rows()
+        if not rows:
             return
+        it = rows[0]
         rk = self._row_kind(it)
         if rk in ("mail", "radar"):
-            prev = str(it.get("user_state") or "new")
+            items = [r for r in rows if self._row_kind(r) in ("mail", "radar")]
             try:
-                await asyncio.to_thread(self.api.set_item_state, int(it["id"]), "applied")
-                self.undo_stack.append(("item", int(it["id"]), prev))
+                for r in items:
+                    prev = str(r.get("user_state") or "new")
+                    await asyncio.to_thread(self.api.set_item_state, int(r["id"]), "applied")
+                    self.undo_stack.append(("item", int(r["id"]), prev))
+                self.undo_stack = self.undo_stack[-20:]
                 await self.reload_current_tab()
-                self._set_status(f"#{it['id']} marcado como aplicado (U deshace)")
+                self._set_status(f"{len(items)} marcados como aplicados (U deshace)")
             except APIError as exc:
                 self._set_status(f"Error: {exc}")
             return
@@ -2499,10 +2776,28 @@ class HomeOfficeModernApp(App[None]):
             self._set_status(f"Error editando: {exc}")
 
     async def action_wait_task(self) -> None:
-        it = self.current_row()
-        if not it or self._row_kind(it) != "task":
+        tasks = [r for r in self._target_rows() if self._row_kind(r) == "task"]
+        if not tasks:
             self._set_status("Pendiente disponible en filas de tarea.")
             return
+        if len(tasks) > 1:
+            all_waiting = all(t.get("status") == "waiting" for t in tasks)
+            try:
+                for it in tasks:
+                    tid = int(it["id"])
+                    if all_waiting:
+                        await asyncio.to_thread(self.api.reopen_task, tid)
+                    else:
+                        await asyncio.to_thread(self.api.wait_task, tid, waiting_on="", until_date="")
+                        self.show_waiting = True
+                await self.reload_current_tab()
+                self._set_status(
+                    f"{len(tasks)} tareas {'reabiertas' if all_waiting else 'en espera'} (U deshace)"
+                )
+            except APIError as exc:
+                self._set_status(f"Error: {exc}")
+            return
+        it = tasks[0]
         tid = int(it["id"])
         if it.get("status") == "waiting":
             try:
@@ -2542,12 +2837,15 @@ class HomeOfficeModernApp(App[None]):
             self._set_status(f"Error: {exc}")
 
     def action_classify_row(self) -> None:
-        it = self.current_row()
-        if not it:
+        rows = self._target_rows()
+        if not rows:
             return
+        it = rows[0]
         rk = self._row_kind(it)
         if self.tab in AGENCY_TABS and rk == "radar":
-            iid = int(it["id"])
+            radar_rows = [r for r in rows if self._row_kind(r) == "radar" and r.get("id") is not None]
+            iid = int(radar_rows[0]["id"])
+            ids = [int(r["id"]) for r in radar_rows]
             choices = [
                 ("bteb", "BTEB", "b"),
                 ("aperto", "Aperto", "a"),
@@ -2558,19 +2856,23 @@ class HomeOfficeModernApp(App[None]):
 
             def _done_item(proj: str | None) -> None:
                 if proj is not None:
-                    self.run_worker(self._save_item_project(iid, proj), exclusive=False)
+                    self.run_worker(self._save_items_project(ids, proj), exclusive=False)
 
-            self.push_screen(ClassifyModal(f"#{iid} · {it.get('title')}", choices), _done_item)
+            label = f"#{iid} · {it.get('title')}" if len(ids) == 1 else f"{len(ids)} filas seleccionadas"
+            self.push_screen(ClassifyModal(label, choices), _done_item)
         elif rk == "task":
-            tid = int(it["id"])
+            task_rows = [r for r in rows if self._row_kind(r) == "task"]
+            ids = [int(r["id"]) for r in task_rows]
+            tid = ids[0]
             choices = [("BTEB", "BTEB", "b"), ("Aperto", "Aperto", "a"), ("BTEB+Aperto", "Ambos", "m")]
 
             def _done_task(proj: str | None) -> None:
                 if proj:
                     mapped = {"bteb": "BTEB", "aperto": "Aperto", "both": "BTEB+Aperto"}.get(proj, proj)
-                    self.run_worker(self._apply_edit_task(tid, {"project": mapped}), exclusive=False)
+                    self.run_worker(self._apply_tasks_project(ids, mapped), exclusive=False)
 
-            self.push_screen(ClassifyModal(f"T#{tid} · {it.get('title')}", choices), _done_task)
+            label = f"T#{tid} · {it.get('title')}" if len(ids) == 1 else f"{len(ids)} tareas seleccionadas"
+            self.push_screen(ClassifyModal(label, choices), _done_task)
         elif self.tab == "spine":
             uid = str(it.get("uid") or "")
             cur_proj = str(it.get("project") or "")
@@ -2581,6 +2883,24 @@ class HomeOfficeModernApp(App[None]):
                     self.run_worker(self._save_spine_project(uid, cur_proj, proj), exclusive=False)
 
             self.push_screen(ClassifyModal(f"{uid} (actual: {cur_proj})", choices), _done_spine)
+
+    async def _save_items_project(self, ids: list[int], project: str) -> None:
+        try:
+            for iid in ids:
+                await asyncio.to_thread(self.api.set_item_project, int(iid), project)
+            await self.reload_current_tab()
+            self._set_status(f"{len(ids)} ítems clasificados → {project or 'auto'}")
+        except APIError as exc:
+            self._set_status(f"Error clasificando: {exc}")
+
+    async def _apply_tasks_project(self, ids: list[int], mapped: str) -> None:
+        try:
+            for tid in ids:
+                await asyncio.to_thread(self.api.edit_task, int(tid), project=mapped)
+            await self.reload_current_tab()
+            self._set_status(f"{len(ids)} tareas → {mapped}")
+        except APIError as exc:
+            self._set_status(f"Error clasificando: {exc}")
 
     async def _save_item_project(self, iid: int, project: str) -> None:
         try:
@@ -2723,6 +3043,25 @@ class HomeOfficeModernApp(App[None]):
         if not targets:
             self._set_status("Esta fila no tiene enlace o archivo adjunto.")
             return
+        t = targets[0]
+        kind, val = str(t.get("kind") or "url"), str(t.get("value") or "")
+        if kind == "file" and val.strip():
+            low = val.lower()
+            if not low.endswith(".pdf") and not low.startswith("file://"):
+                line = int(t.get("line") or 0)
+                self.push_screen(FileViewerModal(self.api, val, line=line, title=Path(val).name))
+                self._set_status(f"Visor flotante: {Path(val).name} (j/k · PgDn · Esc)")
+                return
+        self._open_selected_external(targets)
+
+    def action_open_external(self) -> None:
+        targets = self._selected_targets()
+        if not targets:
+            self._set_status("Esta fila no tiene enlace o archivo adjunto.")
+            return
+        self._open_selected_external(targets)
+
+    def _open_selected_external(self, targets: list[dict[str, str]]) -> None:
         t = targets[0]
         kind, val = str(t.get("kind") or "url"), str(t.get("value") or "")
         if kind == "url":
@@ -2980,7 +3319,11 @@ class HomeOfficeModernApp(App[None]):
             ("Buscar en vista / Search (/)", "Filtrar filas por texto en la pestaña actual", self.action_open_search),
             ("Nueva tarea / New task (n)", "Crear tarea en la oficina (SQLite + Espina)", self.action_new_task),
             ("Anotar / Add note (a)", "Añadir comentario append-only (Tareas/Hoy/Brain)", self.action_annotate_row),
-            ("Abrir elemento / Open (o / Enter)", "Abrir enlace en navegador o archivo en visor flotante Rex", self.action_open_selected),
+            ("Abrir elemento / Open (o / Enter)", "Abrir archivo en ventana flotante desplazable o URL en navegador", self.action_open_selected),
+            ("Abrir en visor externo Rex (Alt+O)", "Abrir el archivo en un panel flotante Rex (ho view)", self.action_open_external),
+            ("Seleccionar fila (Espacio)", "Marcar/desmarcar la fila para acciones en lote", lambda: self.run_worker(self.action_toggle_select())),
+            ("Limpiar selección (Esc)", "Deseleccionar todas las filas", lambda: self.run_worker(self.action_clear_selection())),
+            ("Leer / No leer (m)", "Alternar leído/no leído en la fila o selección", lambda: self.run_worker(self.action_toggle_read())),
             ("Abrir pi en terminal (p)", "Terminal real de pi en el panel inferior con el contexto exacto de la fila", self.action_work_with_pi),
             ("Abrir pi en ventana flotante (Alt+P)", "Consola RPC flotante de pi con streaming y campos de texto", self.action_work_with_pi_popup),
             ("Clasificar proyecto / Classify (c)", "Asignar BTEB, Aperto, ambos o sector", self.action_classify_row),
@@ -3045,6 +3388,8 @@ class HomeOfficeModernApp(App[None]):
             self.action_open_selected()
         elif bid == "act-star":
             await self.action_star_item()
+        elif bid == "act-read":
+            await self.action_toggle_read()
         elif bid == "act-done":
             await self.action_complete_row()
         elif bid == "act-dismiss":

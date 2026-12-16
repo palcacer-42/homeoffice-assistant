@@ -70,6 +70,10 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         cfg["ai_gateway"]["model"] = os.environ["HOMEOFFICE_AI_MODEL"]
     if os.environ.get("HOMEOFFICE_WEB_PORT"):
         cfg["web"]["port"] = int(os.environ["HOMEOFFICE_WEB_PORT"])
+    if os.environ.get("HOMEOFFICE_WEB_USER"):
+        cfg["web"]["user"] = os.environ["HOMEOFFICE_WEB_USER"]
+    if os.environ.get("HOMEOFFICE_WEB_PASS"):
+        cfg["web"]["pass"] = os.environ["HOMEOFFICE_WEB_PASS"]
     # The in-TUI assistant (`p` in `ho tui`) and the file opener (`enter`/`o`)
     for env_key, cfg_key in (
         ("HOMEOFFICE_PI_BIN", "pi_bin"),

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import getpass
+import hmac
 import html
 import json
 import re
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import mail as mailmod
+from . import agency_projects as agproj
 from . import office as officemod
 from . import office_db as odb
 from . import projects as projmod
@@ -32,6 +35,7 @@ from .doc import search_documents
 from .doctor import run_doctor
 from .newsletter import build_newsletter
 from .overview import build_overview
+from .overview import analyze_recent_work
 from .spine import mirror_errors
 
 
@@ -74,6 +78,21 @@ def _brain_dirs(cfg: dict[str, Any]) -> list[Path]:
     if shared.name == "SHARED" and shared.parent.is_dir():
         dirs.append(shared.parent)
     return [d for d in dirs if d.is_dir()]
+
+
+def _safe_brain_file(cfg: dict[str, Any], raw: str) -> Path | None:
+    """Resolve a read-only viewer path confined to the Brain trees (never secrets)."""
+    resolved = _resolve_path(cfg, raw)
+    if resolved is None or not resolved.is_file():
+        return None
+    roots = [d.resolve() for d in _brain_dirs(cfg)]
+    if not any(resolved == r or r in resolved.parents for r in roots):
+        return None
+    # Never expose credential material through the viewer endpoint.
+    low = resolved.as_posix().lower()
+    if any(part in low for part in ("/secrets/", "auth.json", "cookies", "/.ssh/", "config.json")):
+        return None
+    return resolved
 
 
 def _resolve_path(cfg: dict[str, Any], raw: str) -> Path | None:
@@ -1129,9 +1148,36 @@ def create_server(
     bind_host = cfg.get("web", {}).get("host", "0.0.0.0") if host is None else host
     bind_port = int(cfg.get("web", {}).get("port", 4003)) if port is None else int(port)
 
+    auth_user = str(cfg.get("web", {}).get("user") or "")
+    auth_pass = str(cfg.get("web", {}).get("pass") or "")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
+
+        def _require_auth(self) -> bool:
+            """HTTP Basic auth when web.pass is configured (2026-12-16 audit)."""
+            if not auth_pass:
+                return True
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Basic "):
+                self._send_401()
+                return False
+            try:
+                raw = base64.b64decode(header[6:].strip()).decode("utf-8", errors="strict")
+            except Exception:  # noqa: BLE001
+                self._send_401()
+                return False
+            if not hmac.compare_digest(raw, f"{auth_user}:{auth_pass}"):
+                self._send_401()
+                return False
+            return True
+
+        def _send_401(self) -> None:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="HomeOffice"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _send_json(self, code: int, data: Any) -> None:
             raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
@@ -1142,6 +1188,8 @@ def create_server(
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
+            if not self._require_auth():
+                return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
             with Database(cfg["db_path"]) as db:
@@ -1346,6 +1394,64 @@ def create_server(
                     self._send_json(200, build_overview(cfg, db))
                 elif parsed.path == "/api/mail/status":
                     self._send_json(200, mailmod.mail_status(cfg, db))
+                elif parsed.path == "/api/projects":
+                    scope = str(qs.get("scope", [""])[0] or "").strip().lower()
+                    shared_dir = Path(str(cfg.get("brain_shared_dir") or Path(cfg.get("output_dir") or ".").parent)).expanduser()
+                    projects = agproj.list_projects(shared_dir, scope=scope if scope in agproj.SCOPES else "")
+                    by_scope = {
+                        s: [p for p in projects if p.get("scope") == s]
+                        for s in (*agproj.SCOPES, "other")
+                    }
+                    recent_all = agproj.recent_work_by_scope(analyze_recent_work(shared_dir, db), shared_dir)
+                    if scope in agproj.SCOPES:
+                        recent_all = {scope: recent_all.get(scope) or []}
+                    self._send_json(
+                        200,
+                        {
+                            "generated_at": utc_now(),
+                            "projects": projects,
+                            "by_scope": by_scope,
+                            "recent": recent_all,
+                            "counts": {
+                                s: {
+                                    "projects": len(by_scope.get(s) or []),
+                                    "open_tasks": sum(int((p.get("progress") or {}).get("open") or 0) for p in by_scope.get(s) or []),
+                                }
+                                for s in (*agproj.SCOPES, "other")
+                            },
+                        },
+                    )
+                elif parsed.path == "/api/reads":
+                    self._send_json(200, {"marks": db.read_marks_map()})
+                elif parsed.path == "/api/file":
+                    raw_path = str(qs.get("path", [""])[0] or "")
+                    target = _safe_brain_file(cfg, raw_path)
+                    if target is None:
+                        self._send_json(404, {"ok": False, "error": "archivo no disponible o fuera del Brain"})
+                        return
+                    suffix = target.suffix.lower()
+                    try:
+                        size = target.stat().st_size
+                        if size > 2_000_000:
+                            self._send_json(400, {"ok": False, "error": "archivo demasiado grande para el visor (máx 2 MB)"})
+                            return
+                        content = target.read_text(encoding="utf-8", errors="replace")
+                        mtime = date.fromtimestamp(target.stat().st_mtime).isoformat()
+                    except OSError as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                        return
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "path": str(target),
+                            "name": target.name,
+                            "content": content,
+                            "lines": len(content.splitlines()),
+                            "mtime": mtime,
+                            "markdown": suffix in (".md", ".markdown", ".txt"),
+                        },
+                    )
                 elif parsed.path == "/api/newsletter":
                     name, md = _load_newsletter_md(cfg, db)
                     self._send_json(200, {"file": name, "markdown": md})
@@ -1355,11 +1461,24 @@ def create_server(
                     self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:
+            if not self._require_auth():
+                return
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
             parts = [p for p in self.path.strip("/").split("/") if p]
             with Database(cfg["db_path"]) as db:
-                if len(parts) == 4 and parts[0] == "api" and parts[1] == "items" and parts[3] == "state":
+                if parts == ["api", "reads"]:
+                    state = str(body.get("state") or "").strip().lower()
+                    if state not in ("read", "unread", ""):
+                        self._send_json(400, {"ok": False, "error": "estado inválido"})
+                        return
+                    keys = body.get("keys")
+                    if not isinstance(keys, list):
+                        keys = [body.get("key")] if body.get("key") else []
+                    clean = [str(k) for k in keys if str(k or "").strip()]
+                    n = db.set_read_marks(clean, state)
+                    self._send_json(200, {"ok": True, "updated": n, "marks": db.read_marks_map()})
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "items" and parts[3] == "state":
                     try:
                         ok = db.set_user_state(int(parts[2]), body.get("state", "new"))
                     except ValueError as exc:
