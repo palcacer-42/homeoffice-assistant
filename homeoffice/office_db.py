@@ -187,11 +187,13 @@ DEFAULT_DB = "/srv/homeoffice/office.db"
 
 
 def db_path(cfg: dict[str, Any] | None = None) -> str:
-    if cfg and (cfg.get("office") or {}).get("db_path"):
-        return str(cfg["office"]["db_path"])
+    # The environment override wins over config (2026-12-15): a machine-local
+    # config pointing at the Pi path must not shadow HOMEOFFICE_OFFICE_DB.
     env_db = os.environ.get("HOMEOFFICE_OFFICE_DB", "").strip()
     if env_db:
         return env_db
+    if cfg and (cfg.get("office") or {}).get("db_path"):
+        return str(cfg["office"]["db_path"])
     if cfg and cfg.get("db_path"):
         return str(Path(str(cfg["db_path"])).expanduser().parent / "office.db")
     return DEFAULT_DB

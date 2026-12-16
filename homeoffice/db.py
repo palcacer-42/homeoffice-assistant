@@ -112,6 +112,16 @@ def _match_norm(text: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
 
 
+def _contains_phrase(hay: str, needle: str) -> bool:
+    """True only when `needle` appears as whole normalized tokens in `hay`."""
+    h = hay.split()
+    n = needle.split()
+    if not n or len(n) > len(h):
+        return False
+    width = len(n)
+    return any(h[i : i + width] == n for i in range(len(h) - width + 1))
+
+
 class Database:
     def __init__(self, db_path: str | Path) -> None:
         self.path = Path(db_path)
@@ -686,10 +696,12 @@ class Database:
 
         Never completes a task: it moves `waiting` → `open`, clears `waiting_on`
         and appends a task note with the reply metadata so the human/agent can
-        evaluate the answer. Matching is accent/case-insensitive on the sender
-        and subject; tasks without `waiting_on` are never touched.
+        evaluate the answer. Matching is accent/case-insensitive on whole tokens
+        of the sender only (so “Anna” never matches “Annabelle” and a random
+        subject mention cannot reopen a task); tasks without `waiting_on` are
+        never touched.
         """
-        hay = _match_norm(f"{sender or ''} {subject or ''}")
+        hay = _match_norm(sender)
         if not hay:
             return []
         rows = self.conn.execute(
@@ -700,7 +712,7 @@ class Database:
         now = utc_now()
         for row in rows:
             needle = _match_norm(row["waiting_on"])
-            if len(needle) < 3 or needle not in hay:
+            if len(needle) < 3 or not _contains_phrase(hay, needle):
                 continue
             tid = int(row["id"])
             if marker:

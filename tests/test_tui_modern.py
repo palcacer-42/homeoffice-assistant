@@ -298,6 +298,10 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("a")
                 await pilot.pause(0.1)
                 self.assertEqual(type(app.screen).__name__, "NoteModal")
+                # Note editor: multi-line TextArea + explicit destination line.
+                self.assertEqual(type(app.screen.query_one("#nm-body")).__name__, "TextArea")
+                dest_txt = str(app.screen.query_one("#nm-dest").render())
+                self.assertIn("Tareas › T#", dest_txt)
                 for ch in "Nota Pilot":
                     await pilot.press(ch)
                 await pilot.click("#nm-save")
@@ -330,6 +334,50 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 await pilot.pause(0.1)
 
+    async def test_contextual_rail_actions_follow_active_panel(self) -> None:
+        app = HomeOfficeModernApp(api_url=self.api_url)
+        with mock.patch("homeoffice.web.check_muscle", return_value={"muscle_online": False}):
+            async with app.run_test(size=(120, 36)) as pilot:
+                await asyncio.wait_for(app._ready_event.wait(), timeout=5.0)
+                await pilot.pause(0.08)
+
+                # News panel: Abrir visible, task-only verbs hidden.
+                self.assertIn("PANEL · NOTICIAS", str(app.query_one("#rail-ctx-hdr").render()))
+                self.assertFalse(app.query_one("#rail-act-open").has_class("hidden-chip"))
+                self.assertTrue(app.query_one("#rail-act-wait").has_class("hidden-chip"))
+                self.assertTrue(app.query_one("#rail-act-sort").has_class("hidden-chip"))
+
+                # Mail panel exposes its contextual verbs and labels them.
+                await pilot.press("2")
+                await pilot.pause(0.1)
+                self.assertIn("Respondido", str(app.query_one("#rail-act-done").render()))
+                self.assertFalse(app.query_one("#rail-act-star").has_class("hidden-chip"))
+                self.assertFalse(app.query_one("#rail-act-sort").has_class("hidden-chip"))
+
+                # Workspace switcher lists every tab by name and jumps with a digit or click.
+                await pilot.press("g")
+                await pilot.pause(0.08)
+                self.assertEqual(type(app.screen).__name__, "WorkspacesModal")
+                for tname in ("news", "today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
+                    self.assertGreater(app.screen.query_one(f"#ws-{tname}").region.width, 0)
+                await pilot.click("#ws-mail")
+                await pilot.pause(0.1)
+                self.assertEqual(app.tab, "mail")
+                await pilot.press("6")
+                await pilot.pause(0.1)
+                self.assertEqual(app.tab, "tasks")
+
+                # Tasks panel swaps to task verbs; clicking the rail item opens the modal.
+                await pilot.press("6")
+                await pilot.pause(0.1)
+                self.assertFalse(app.query_one("#rail-act-wait").has_class("hidden-chip"))
+                self.assertTrue(app.query_one("#rail-act-sort").has_class("hidden-chip"))
+                await pilot.click("#rail-act-note")
+                await pilot.pause(0.1)
+                self.assertEqual(type(app.screen).__name__, "NoteModal")
+                await pilot.press("escape")
+                await pilot.pause(0.1)
+
     async def test_responsive_narrow_and_stacked_layouts(self) -> None:
         app = HomeOfficeModernApp(api_url=self.api_url)
         with mock.patch("homeoffice.web.check_muscle", return_value={"muscle_online": False}):
@@ -341,10 +389,15 @@ class TestTuiModernPilot(unittest.IsolatedAsyncioTestCase):
                 topbar = app.query_one("#topbar")
                 self.assertTrue(compact.has_class("visible"))
                 self.assertLessEqual(compact.region.x + compact.region.width, topbar.region.width)
-                for tname in ("news", "today", "mail", "academic", "bteb", "aperto", "tasks", "spine", "dev", "brain"):
-                    self.assertGreater(app.query_one(f"#compact-tab-{tname}").region.width, 0)
-
-                await pilot.click("#compact-tab-tasks")
+                # One minimal workspace switcher instead of 10 numeric pills.
+                sw = app.query_one("#workspace-switcher")
+                self.assertGreater(sw.region.width, 0)
+                self.assertLessEqual(sw.region.x + sw.region.width, topbar.region.width)
+                self.assertIn("Noticias", str(sw.render()))
+                await pilot.click("#workspace-switcher")
+                await pilot.pause(0.08)
+                self.assertEqual(type(app.screen).__name__, "WorkspacesModal")
+                await pilot.press("6")
                 await pilot.pause(0.08)
                 self.assertEqual(app.tab, "tasks")
 

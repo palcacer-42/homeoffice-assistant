@@ -43,6 +43,7 @@ from .modals import (
     NoteModal,
     TaskFormModal,
     WaitModal,
+    WorkspacesModal,
 )
 from .terminal import PiTerminal
 from .widgets import ActionChip, CompactTab, RailItem, WidgetClicked
@@ -98,6 +99,31 @@ WS_FILTER_LABELS = {
 }
 SORTS = ("smart", "deadline", "newest", "score")
 SORT_LABELS = {"smart": "Relevancia", "deadline": "Plazo", "newest": "Recientes", "score": "Puntuación"}
+# Compact labels for the narrow sidebar rail (hotkey + 15 cols max).
+SORT_SHORT = {"smart": "Smart", "deadline": "Plazo", "newest": "Nuevo", "score": "Score"}
+NEWS_FILTER_SHORT = {"all": "Todo", "yesterday": "Ayer", "projects": "Proy", "mail": "Correo", "ragu": "ragu"}
+MAIL_FILTER_SHORT = {"all": "Todos", "top": "Prio", "starred": "★"}
+WS_FILTER_SHORT = {"all": "Todo", "tasks": "Tareas", "mail": "Correo", "shared": "Johann", "radar": "Radar"}
+SPINE_FILTER_SHORT = {"active": "Activa", "task": "Tareas", "lead": "Leads", "title": "Títulos", "document": "Docs"}
+DEV_FILTER_SHORT = {"all": "Todo", "server": "Serv", "repo": "Repos", "news": "News"}
+BRAIN_FILTER_SHORT = {"all": "Abierto", "stale": ">14d"}
+FILTER_SHORT = {"top": "Top", "all": "Todos", "starred": "★"}
+RAIL_CONTEXT_ACTIONS = (
+    "open",
+    "star",
+    "done",
+    "dismiss",
+    "wait",
+    "note",
+    "proj",
+    "edit",
+    "pi",
+    "search",
+    "filter",
+    "sort",
+    "hidden",
+    "reload",
+)
 SPINE_FILTERS = ("active", "task", "lead", "title", "document")
 SPINE_FILTER_LABELS = {
     "active": "Cola activa",
@@ -474,6 +500,7 @@ class HomeOfficeModernApp(App[None]):
         Binding("k", "move_up", "Subir", show=False),
         Binding("z", "toggle_zoom", "Zoom", show=False),
         Binding("b", "toggle_rail", "Barra lateral", show=False),
+        Binding("g", "open_workspaces", "Escritorios", show=False),
         Binding("W", "toggle_quick", "Panel rápido", show=False),
         Binding("ctrl+p", "command_palette", "Comandos", priority=True, show=False),
         Binding("space", "command_palette", "Comandos", show=False),
@@ -655,8 +682,7 @@ class HomeOfficeModernApp(App[None]):
         with Horizontal(id="topbar"):
             yield Static(f"▎HOMEOFFICE · {date.today().isoformat()}", id="top-title")
             with Horizontal(id="compact-tabs"):
-                for idx, tname in enumerate(TABS):
-                    yield CompactTab(f"{idx}", id=f"compact-tab-{tname}", classes="compact-pill")
+                yield CompactTab("▾", id="workspace-switcher", classes="compact-pill")
             yield Static("Todos", id="top-scope")
             yield Static("", id="top-meta")
             yield Static("● IA", id="top-muscle", classes="offline")
@@ -676,6 +702,9 @@ class HomeOfficeModernApp(App[None]):
                         id=f"rail-tab-{tname}",
                         classes=f"rail-btn{extra}",
                     )
+                yield Static("PANEL", id="rail-ctx-hdr", classes="rail-hdr")
+                for key in RAIL_CONTEXT_ACTIONS:
+                    yield RailItem("", id=f"rail-act-{key}", classes="rail-tool hidden-chip")
                 yield Static("PROYECTO", classes="rail-hdr")
                 yield RailItem(_rail_label("P", "Foco: Todos"), id="rail-scope", classes="rail-tool")
                 yield Static("HERRAMIENTAS", classes="rail-hdr")
@@ -745,7 +774,7 @@ class HomeOfficeModernApp(App[None]):
         narrow = w < 104
         if narrow != self._last_narrow:
             self._last_narrow = narrow
-            self.rail_open = not narrow
+            self.rail_open = (not narrow) and self.rail_pref
         self._apply_layout_classes()
         self._render_topbar()
         self._render_compact_tabs()
@@ -1295,14 +1324,13 @@ class HomeOfficeModernApp(App[None]):
             m_widget.add_class("offline")
 
     def _render_compact_tabs(self) -> None:
-        if self.rail_open:
+        try:
+            sw = self.query_one("#workspace-switcher", CompactTab)
+        except NoMatches:
             return
-        for idx, tname in enumerate(TABS):
-            pill = self.query_one(f"#compact-tab-{tname}", CompactTab)
-            active = tname == self.tab
-            name = TAB_LABELS[tname].split(":", 1)[1]
-            pill.update(f"{idx}:{name}" if active else str(idx))
-            pill.set_class(active, "active")
+        name = TAB_LABELS[self.tab].split(":", 1)[1]
+        sw.update(f"{self.tab_idx} · {name} ▾")
+        sw.set_class(True, "active")
 
     def _render_rail(self) -> None:
         if not self.is_mounted:
@@ -1327,15 +1355,132 @@ class HomeOfficeModernApp(App[None]):
             item.set_class(active, "active")
         scope_lbl = projmod.PROJECT_LABELS.get(self.project_scope or "", "Todos")
         self.query_one("#rail-scope", RailItem).update(_rail_label("P", f"Foco: {scope_lbl}"))
+        # Contextual actions for the active panel (hotkey + clickable row).
+        tab_name = TAB_LABELS[self.tab].split(":", 1)[1].upper()
+        self.query_one("#rail-ctx-hdr", Static).update(f"PANEL · {tab_name}")
+        spec = {key: (hk, lbl) for key, hk, lbl in self._contextual_rail_actions()}
+        for key in RAIL_CONTEXT_ACTIONS:
+            item = self.query_one(f"#rail-act-{key}", RailItem)
+            entry = spec.get(key)
+            if entry is None:
+                item.set_class(True, "hidden-chip")
+                continue
+            hk, lbl = entry
+            item.update(_rail_label(hk, lbl))
+            item.set_class(False, "hidden-chip")
+
+    def _contextual_rail_actions(self) -> list[tuple[str, str, str]]:
+        """Actions available in the active panel, as (key, hotkey, short label)."""
+        tab = self.tab
+        acts: list[tuple[str, str, str]] = []
+        if tab == "news":
+            acts += [("open", "o", "Abrir"), ("pi", "p", "pi · Agente")]
+        elif tab == "today":
+            acts += [("open", "o", "Abrir"), ("done", "x", "Hecho"), ("note", "a", "Notas"), ("pi", "p", "pi · Agente")]
+        elif tab == "mail":
+            acts += [
+                ("open", "o", "Abrir"),
+                ("star", "s", "Destacar ★"),
+                ("done", "x", "Respondido"),
+                ("dismiss", "d", "Descartar"),
+                ("pi", "p", "pi · Agente"),
+            ]
+        elif tab == "academic":
+            acts += [
+                ("open", "o", "Abrir"),
+                ("star", "s", "Destacar ★"),
+                ("done", "x", "Aprobado"),
+                ("dismiss", "d", "Descartar"),
+                ("note", "a", "Notas"),
+                ("pi", "p", "pi · Agente"),
+            ]
+        elif tab in AGENCY_TABS:
+            acts += [
+                ("open", "o", "Abrir"),
+                ("star", "s", "Destacar ★"),
+                ("done", "x", "Hecho"),
+                ("dismiss", "d", "Descartar"),
+                ("note", "a", "Notas"),
+                ("proj", "c", "Proyecto"),
+                ("pi", "p", "pi · Agente"),
+            ]
+        elif tab == "tasks":
+            acts += [
+                ("done", "x", "Hecho"),
+                ("wait", "w", "Pendiente"),
+                ("note", "a", "Notas"),
+                ("edit", "e", "Editar"),
+                ("proj", "c", "Clasificar"),
+                ("pi", "p", "pi · Agente"),
+            ]
+        elif tab == "spine":
+            acts += [("open", "o", "Abrir"), ("proj", "c", "Proyecto"), ("pi", "p", "pi · Agente")]
+        elif tab == "dev":
+            acts += [("open", "o", "Abrir"), ("pi", "p", "pi · Agente")]
+        elif tab == "brain":
+            acts += [("open", "o", "Abrir"), ("done", "x", "Hecho"), ("note", "a", "Notas"), ("pi", "p", "pi · Agente")]
+
+        acts.append(("search", "/", "Buscar"))
+        if tab == "news":
+            acts.append(("filter", "f", f"Filtro: {NEWS_FILTER_SHORT[self.news_filt]}"))
+        elif tab == "mail":
+            acts.append(("filter", "f", f"Filtro: {MAIL_FILTER_SHORT[self.mail_filt]}"))
+        elif tab in ("academic", "bteb", "aperto"):
+            acts.append(("filter", "f", f"Filtro: {WS_FILTER_SHORT[self.ws_filt(tab)]}"))
+        elif tab == "spine":
+            acts.append(("filter", "f", f"Filtro: {SPINE_FILTER_SHORT[self.spine_filt]}"))
+        elif tab == "dev":
+            acts.append(("filter", "f", f"Filtro: {DEV_FILTER_SHORT[self.dev_filt]}"))
+        elif tab == "brain":
+            acts.append(("filter", "f", f"Filtro: {BRAIN_FILTER_SHORT[self.brain_filt]}"))
+        elif tab in ("today", "tasks"):
+            acts.append(("filter", "f", f"Filtro: {FILTER_SHORT[self.filt]}"))
+        if tab in DESK_TABS:
+            acts.append(("sort", "t", f"Orden: {SORT_SHORT[self.sort_mode]}"))
+            acts.append(("hidden", "v", f"Ocultos: {'sí' if self.show_dismissed else 'no'}"))
+        elif tab == "tasks":
+            acts.append(("hidden", "v", f"En espera: {'sí' if self.show_waiting else 'no'}"))
+        acts.append(("reload", "r", "Recargar"))
+        return acts
+
+    async def _run_rail_action(self, key: str) -> None:
+        if key == "open":
+            self.action_open_selected()
+        elif key == "star":
+            await self.action_star_item()
+        elif key == "done":
+            await self.action_complete_row()
+        elif key == "dismiss":
+            await self.action_dismiss_item()
+        elif key == "wait":
+            await self.action_wait_task()
+        elif key == "note":
+            self.action_annotate_row()
+        elif key == "proj":
+            self.action_classify_row()
+        elif key == "edit":
+            await self.action_edit_or_applied()
+        elif key == "pi":
+            self.action_work_with_pi()
+        elif key == "search":
+            self.action_open_search()
+        elif key == "filter":
+            await self.action_cycle_filter()
+        elif key == "sort":
+            await self.action_cycle_sort()
+        elif key == "hidden":
+            await self.action_toggle_hidden()
+        elif key == "reload":
+            await self.action_reload_view()
 
     def _render_dock(self) -> None:
         cnt = len(self.view_rows.get(self.tab) or [])
         self.query_one("#dock-active", Static).update(f"{TAB_LABELS[self.tab]} ({cnt})")
         w = self.size.width or 120
         keys_txt = (
-            "0-9:Vista · Tab:Foco · z:Zoom · W:Pulso · p:pi · /:Buscar"
+            "g:Escritorios · 0-9:Vista · Tab:Foco · z:Zoom · W:Pulso · p:pi · /:Buscar"
             if w >= 100
-            else "z:Zoom · W:Pulso · p:pi · /:Buscar · 0-9"
+            else "g:Ir · z:Zoom · W:Pulso · p:pi · /:Buscar"
         )
         self.query_one("#dock-keys", Static).update(keys_txt)
 
@@ -1357,7 +1502,8 @@ class HomeOfficeModernApp(App[None]):
         }
         visible = set(spec.get(self.tab, ("act-open", "act-pi")))
         if is_task_row:
-            visible.update({"act-done", "act-wait", "act-note", "act-pi"})
+            # Task rows always expose exactly the four workflow verbs.
+            visible = {"act-done", "act-wait", "act-note", "act-pi"}
         done_chip = self.query_one("#act-done", ActionChip)
         dismiss_chip = self.query_one("#act-dismiss", ActionChip)
         wait_chip = self.query_one("#act-wait", ActionChip)
@@ -2223,13 +2369,21 @@ class HomeOfficeModernApp(App[None]):
                 if body:
                     self.run_worker(self._save_task_note(tid, body), exclusive=False)
 
-            self.push_screen(NoteModal(f"T#{tid}"), _done)
+            title_txt = str(it.get("title") or "").strip()
+            dest = f"Tareas › T#{tid}" + (f" · {title_txt}" if title_txt else "")
+            self.push_screen(NoteModal(f"T#{tid}", destination=dest, subject=title_txt), _done)
         elif self.tab == "today":
             def _done_today(body: str | None) -> None:
                 if body:
                     self.run_worker(self._save_today_note(body), exclusive=False)
 
-            self.push_screen(NoteModal("Hoy · ## Registro"), _done_today)
+            self.push_screen(
+                NoteModal(
+                    "Hoy",
+                    destination="Hoy › Registro de hoy (se añade al final del registro)",
+                ),
+                _done_today,
+            )
         elif self.tab == "brain":
             if not it:
                 return
@@ -2239,7 +2393,11 @@ class HomeOfficeModernApp(App[None]):
                 if body:
                     self.run_worker(self._save_brain_note(line, body), exclusive=False)
 
-            self.push_screen(NoteModal(f"TASKS.md L{line}"), _done_brain)
+            excerpt = str(it.get("text") or it.get("title") or "").strip()[:90]
+            dest = f"Brain › TASKS.md, bajo la línea {line}"
+            if excerpt:
+                dest += f" · {excerpt}"
+            self.push_screen(NoteModal(f"TASKS.md L{line}", destination=dest), _done_brain)
         else:
             self._set_status("Anotar disponible en Tareas (y filas de tarea), Hoy y Brain.")
 
@@ -2371,11 +2529,15 @@ class HomeOfficeModernApp(App[None]):
                 self.api.wait_task,
                 tid,
                 waiting_on=res["waiting_on"],
-                until_date=res["until_date"] or None,
+                # Empty clears the follow-up date; None would preserve the old one.
+                until_date=res["until_date"],
             )
             self.undo_stack.append(("task_wait", tid, str(orig.get("due_date") or "")))
+            # Keep the just-parked task visible in 6:Tareas (parked waiting is
+            # normally filtered out unless "mostrar en espera" is on).
+            self.show_waiting = True
             await self.reload_current_tab()
-            self._set_status(f"T#{tid} aparcada en En espera (U deshace)")
+            self._set_status(f"T#{tid} pendiente / en espera (U deshace)")
         except APIError as exc:
             self._set_status(f"Error: {exc}")
 
@@ -2793,6 +2955,18 @@ class HomeOfficeModernApp(App[None]):
     def action_open_help(self) -> None:
         self.push_screen(HelpModal())
 
+    def action_open_workspaces(self) -> None:
+        entries = [
+            (idx, tname, TAB_LABELS[tname].split(":", 1)[1], len(self.view_rows.get(tname) or []))
+            for idx, tname in enumerate(TABS)
+        ]
+
+        def _done(choice: int | None) -> None:
+            if isinstance(choice, int) and 0 <= choice < len(TABS):
+                self.run_worker(self.action_tab_idx(choice))
+
+        self.push_screen(WorkspacesModal(entries, active_idx=self.tab_idx), _done)
+
     # -------------------------------------------------------- Command Palette
     def palette_commands(self) -> list[tuple[str, str, Callable[[], None]]]:
         cmds: list[tuple[str, str, Callable[[], None]]] = [
@@ -2820,6 +2994,7 @@ class HomeOfficeModernApp(App[None]):
             ("Deshacer último cambio / Undo (U)", "Revertir el último cambio de estado", lambda: self.run_worker(self.action_undo_last())),
             ("Sincronizar Espina / Sync spine (S)", "Converger tareas y leads hacia office.db", lambda: self.run_worker(self.action_migrate_spine())),
             ("Snapshot git repos / Dev snapshot (Y)", "Guardar estado de los repositorios", lambda: self.run_worker(self.action_snapshot_dev())),
+            ("Escritorios / Workspaces (g)", "Selector de todos los escritorios con número, nombre y contador", self.action_open_workspaces),
             ("Ayuda y atajos / Help (?)", "Mostrar la guía completa de teclas y flujos", self.action_open_help),
         ]
         for idx, tname in enumerate(TABS):
@@ -2834,13 +3009,16 @@ class HomeOfficeModernApp(App[None]):
 
     # -------------------------------------------------------- Click Handlers
     async def _handle_click_id(self, bid: str) -> None:
-        for prefix in ("rail-tab-", "compact-tab-"):
+        for prefix in ("rail-tab-",):
             if bid.startswith(prefix):
                 tname = bid[len(prefix) :]
                 if tname in TABS:
                     await self.action_tab_idx(TABS.index(tname))
                     self._focus_window("win-list")
                 return
+        if bid == "workspace-switcher":
+            self.action_open_workspaces()
+            return
         if bid == "rail-scope":
             await self.action_cycle_scope()
         elif bid == "rail-tool-newsletter":
@@ -2861,6 +3039,8 @@ class HomeOfficeModernApp(App[None]):
             self.action_open_help()
         elif bid in ("rail-tool-cmd", "dock-cmd"):
             self.action_command_palette()
+        elif bid.startswith("rail-act-"):
+            await self._run_rail_action(bid[len("rail-act-") :])
         elif bid == "act-open":
             self.action_open_selected()
         elif bid == "act-star":

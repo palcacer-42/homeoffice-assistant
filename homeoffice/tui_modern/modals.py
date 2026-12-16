@@ -11,9 +11,9 @@ from typing import Any, Callable
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Label, Markdown, RichLog, Select, Static
+from textual.widgets import Button, DataTable, Input, Label, Markdown, RichLog, Select, Static, TextArea
 
 from rich.markup import escape as _esc
 
@@ -1193,37 +1193,60 @@ class TaskFormModal(ModalScreen[dict[str, str] | None]):
 
 
 class NoteModal(ModalScreen[str | None]):
-    BINDINGS = [Binding("escape", "cancel", "Cancelar")]
+    """Multi-line note editor with an explicit, readable destination.
 
-    def __init__(self, target_label: str) -> None:
+    The old modal was a single-line Input in a compact popup: a long note
+    scrolled horizontally out of view and the target was only a bare id.
+    This version wraps and scrolls the text, keeps a fixed readable height,
+    and states exactly where the note will be appended.
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancelar"),
+        Binding("ctrl+s", "save", "Guardar"),
+    ]
+
+    def __init__(self, target_label: str, *, destination: str = "", subject: str = "") -> None:
         super().__init__()
         self.target_label = target_label
+        self.destination = destination.strip()
+        self.subject = subject.strip()
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="note-win", classes="modal-win compact") as win:
-            win.border_title = f"ANOTAR · {self.target_label}"
-            win.border_subtitle = "Append-only · Enter guarda · Esc cancela"
-            yield Label("Comentario / decisión / motivo", classes="field-label")
-            yield Input(placeholder="Escribe la nota…", id="nm-body")
+        dest = self.destination or self.subject or self.target_label
+        with Vertical(id="note-win", classes="modal-win note-win") as win:
+            win.border_title = f"NUEVA NOTA · {self.target_label}"
+            win.border_subtitle = "Ctrl+S guarda · Esc cancela · Enter = salto de línea"
+            yield Label(f"Se guardará en: {dest}", id="nm-dest")
+            if self.subject and self.subject not in dest:
+                yield Label(f"Asunto: {self.subject}", id="nm-subject")
+            yield Label("Escribe la nota (se ajusta y hace scroll):", classes="field-label")
+            yield TextArea(
+                "",
+                soft_wrap=True,
+                show_line_numbers=False,
+                compact=True,
+                id="nm-body",
+            )
             with Horizontal(classes="modal-footer"):
-                yield Button("Guardar nota", id="nm-save", variant="primary")
+                yield Button("Guardar nota (Ctrl+S)", id="nm-save", variant="primary")
                 yield Button("Cancelar (Esc)", id="nm-cancel")
 
     def on_mount(self) -> None:
-        self.query_one("#nm-body", Input).focus()
+        self.query_one("#nm-body", TextArea).focus()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def action_save(self) -> None:
+        self._submit()
+
     def _submit(self) -> None:
-        text = self.query_one("#nm-body", Input).value.strip()
+        text = self.query_one("#nm-body", TextArea).text.strip()
         if not text:
             self.notify("La nota está vacía.", severity="warning")
             return
         self.dismiss(text)
-
-    def on_input_submitted(self, _event: Input.Submitted) -> None:
-        self._submit()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "nm-save":
@@ -1345,17 +1368,18 @@ HELP_MARKDOWN = """
 ## Dentro del terminal pi (panel inferior)
 - **p** abre **`pi`** (TUI normal) en el panel inferior con el contexto exacto de la fila.
 - Mientras el terminal tiene foco, **todo lo que escribes va a pi** (`z`, `q`, `i`, flechas…).
-- **Alt+Z**: zoom / restaurar el panel pi · **Alt+I**: ocultar / mostrar · **Alt+W**: Pulso y decisiones · **Alt+B**: barra lateral · **Alt+P**: consola RPC flotante · **Alt+?**: ayuda.
-- **Ctrl+Shift+↑/↓** / **Alt+↑/↓** / **PgUp/PgDn**: navegar prompts y scroll dentro de pi · **Shift+Enter**: salto de línea.
+- **Alt+Z**: zoom / restaurar el panel pi · **Alt+I**: ocultar / mostrar · **Alt+W**: Pulso y decisiones · **Alt+Shift+B**: barra lateral (Alt+B queda para palabra atrás de pi) · **Alt+P**: consola RPC flotante · **Alt+?**: ayuda.
+- **Ctrl+Shift+↑/↓** / **Alt+↑/↓** / **PgUp/PgDn** / **rueda del ratón**: navegar prompts y scroll dentro de pi · **Ctrl+Home/End**: inicio/fin · **Ctrl+Shift+F**: buscar en el transcript · **Shift+Enter**: salto de línea.
 - **Esc Esc** (dos Escape seguidos): salir del terminal y devolver el foco a la **Lista**.
 - **Ctrl+P**: abre la paleta de comandos también desde el terminal.
 
 ## Ventanas y navegación
-- **0..9** o clic en el dock/barra lateral: cambiar de escritorio (`0:Noticias`, `1:Hoy`, `2:Correo`, `3:AFAM`, `4:BTEB`, `5:Aperto`, `6:Tareas`, `7:Espina`, `8:Dev`, `9:Brain`).
+- **g**: abre el selector **ESCRITORIOS** (todos los paneles con su número, nombre y contador; pulsa `0..9` o haz clic). También se abre con clic en el selector `N · Nombre ▾` de la barra superior cuando el rail está oculto.
+- **0..9** o clic en la barra lateral: cambiar de escritorio directamente (`0:Noticias`, `1:Hoy`, `2:Correo`, `3:AFAM`, `4:BTEB`, `5:Aperto`, `6:Tareas`, `7:Espina`, `8:Dev`, `9:Brain`).
 - **Tab / h / l** o clic en ventana: ciclar foco entre **Lista**, **Detalle** y **Terminal pi**.
 - **j / k / ↑ / ↓**: mover selección o desplazar detalle.
 - **z**: zoom del panel con foco (en el terminal pi usa **Alt+Z**).
-- **b**: mostrar u ocultar la barra lateral (escritorios y herramientas).
+- **b**: mostrar u ocultar la barra lateral (escritorios, acciones del **panel activo** y herramientas). La sección **PANEL** del rail cambia con cada escritorio: muestra las acciones disponibles con su atajo y se pueden pulsar con el ratón.
 - **W**: abrir/cerrar **Pulso y decisiones** como ventana flotante (popup).
 - **/**: filtrar la vista por texto · **Ctrl+U**: limpiar búsqueda.
 - **Ctrl+P / Espacio / : / M**: abrir la paleta de comandos difusa (ES/EN).
@@ -1389,6 +1413,54 @@ HELP_MARKDOWN = """
 - **Modo ventana TUIOS** (`Ctrl+A Esc`): **hjkl / flechas** foco · **Shift+flechas** mover panel · **Esc / i / Enter** volver al terminal.
 - **Ayuda rápida de teclas Rex**: **Ctrl+A Shift+/**
 """
+
+
+class WorkspacesModal(_BaseModal):
+    """Minimal Apple-grade workspace switcher: every panel by number and name."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cerrar"),
+        Binding("q", "cancel", "Cerrar"),
+    ] + [Binding(str(i), f"pick('{i}')", str(i), show=False) for i in range(10)]
+
+    def __init__(self, entries: list[tuple[int, str, str, int]], *, active_idx: int = 0) -> None:
+        super().__init__()
+        self.entries = entries  # [(idx, tab_key, label, count)]
+        self.active_idx = active_idx
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="ws-win", classes="modal-win compact") as win:
+            win.border_title = "ESCRITORIOS"
+            win.border_subtitle = "Pulsa 0-9 o haz clic · Esc cierra"
+            with Grid(id="ws-grid"):
+                for idx, tname, label, count in self.entries:
+                    suffix = f"  ·  {count}" if count else ""
+                    variant = "primary" if idx == self.active_idx else "default"
+                    yield Button(f"{idx}  {label}{suffix}", id=f"ws-{tname}", variant=variant)
+            with Horizontal(classes="modal-footer"):
+                yield Button("Cerrar (Esc)", id="ws-cancel")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def action_pick(self, key: str) -> None:
+        try:
+            idx = int(key)
+        except (TypeError, ValueError):
+            return
+        if 0 <= idx < len(self.entries):
+            self.dismiss(idx)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid.startswith("ws-") and bid != "ws-cancel":
+            tname = bid[3:]
+            for idx, key, _label, _count in self.entries:
+                if key == tname:
+                    self.dismiss(idx)
+                    return
+        elif bid == "ws-cancel":
+            self.dismiss(None)
 
 
 class HelpModal(_BaseModal):

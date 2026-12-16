@@ -532,6 +532,13 @@ def main(argv: list[str] | None = None) -> int:
     pc_list.add_argument("--scope", default="")
     pc_list.add_argument("--search", default="")
     pc_list.add_argument("-n", "--limit", type=int, default=25)
+    pc_ag = ct_sub.add_parser("agenda", help="Google Contacts agenda staging & dry-run status")
+    pc_ag.add_argument("agenda_action", nargs="?", default="status", choices=["status", "stage", "dry-run"])
+    pc_ag.add_argument("--domain", default="all", choices=["all", "main", "bteb"])
+    pc_ag.add_argument("-n", "--limit", type=int, default=None)
+    pc_pr = ct_sub.add_parser("probe", help="Inspect a public directory URL for contact yield (read-only)")
+    pc_pr.add_argument("url", help="Public directory URL to probe")
+    pc_pr.add_argument("--timeout", type=int, default=20)
 
     args = parser.parse_args(argv)
     if args.command:

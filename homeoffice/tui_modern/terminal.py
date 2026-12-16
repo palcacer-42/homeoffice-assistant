@@ -71,7 +71,8 @@ _COCKPIT_ACTIONS = {
     "alt+z": "action_toggle_zoom",
     "alt+i": "action_toggle_pi",
     "alt+w": "action_toggle_quick",
-    "alt+b": "action_toggle_rail",
+    # Alt+B is pi's word-backward; sidebar uses Alt+Shift+B inside the terminal.
+    "alt+shift+b": "action_toggle_rail",
     "alt+p": "action_work_with_pi_popup",
     "alt+question_mark": "action_open_help",
     "alt+shift+slash": "action_open_help",
@@ -87,7 +88,7 @@ _MAC_OPTION_COMPOSED = {
     "ˆ": "alt+i",
     "\u0302": "alt+i",
     "∑": "alt+w",
-    "∫": "alt+b",
+    "∫": "alt+shift+b",
     "π": "alt+p",
     "¿": "alt+question_mark",
 }
@@ -212,6 +213,14 @@ class TerminalView(Widget, can_focus=True):
         self._flush_scheduled = False
         self._cursor_keys_app = False
         self._last_esc = 0.0
+        # Mouse/focus reporting state negotiated by the child app (DECSET).
+        self._mouse_modes: set[int] = set()
+        self._mouse_sgr = False
+        self._mouse_urxvt = False
+        self._focus_reporting = False
+        self._mode_tail = ""
+        self._drag_button = 0
+        self._drag_active = False
 
     # ------------------------------------------------------------- lifecycle
     def start(self, argv: list[str], *, cwd: str | Path = "") -> None:
@@ -241,6 +250,13 @@ class TerminalView(Widget, can_focus=True):
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._cursor_keys_app = False
         self._last_esc = 0.0
+        self._mouse_modes = set()
+        self._mouse_sgr = False
+        self._mouse_urxvt = False
+        self._focus_reporting = False
+        self._mode_tail = ""
+        self._drag_button = 0
+        self._drag_active = False
         try:
             os.set_blocking(fd, False)
         except OSError:
@@ -326,11 +342,36 @@ class TerminalView(Widget, can_focus=True):
             self._cursor_keys_app = True
         if "\x1b[?1l" in text:
             self._cursor_keys_app = False
+        self._track_modes(text)
         try:
             self._stream.feed(text)
         except Exception:
             pass
         self._schedule_flush()
+
+    _MODE_RE = re.compile(r"\x1b\[\?([0-9;]+)([hl])")
+
+    def _track_modes(self, text: str) -> None:
+        """Track mouse/focus reporting modes the child enables (1000/1002/1003/1004/1006/1015)."""
+        scan = self._mode_tail + text
+        self._mode_tail = scan[-32:]
+        for match in self._MODE_RE.finditer(scan):
+            enable = match.group(2) == "h"
+            for part in match.group(1).split(";"):
+                if not part.isdigit():
+                    continue
+                mode = int(part)
+                if mode in (1000, 1002, 1003):
+                    if enable:
+                        self._mouse_modes.add(mode)
+                    else:
+                        self._mouse_modes.discard(mode)
+                elif mode == 1006:
+                    self._mouse_sgr = enable
+                elif mode == 1015:
+                    self._mouse_urxvt = enable
+                elif mode == 1004:
+                    self._focus_reporting = enable
 
     def _on_eof(self) -> None:
         fd = self._fd
@@ -403,10 +444,138 @@ class TerminalView(Widget, can_focus=True):
     def on_focus(self) -> None:
         self._rebuild_display()
         self.refresh()
+        if self._focus_reporting and self._fd >= 0:
+            self._write(b"\x1b[I")
 
     def on_blur(self) -> None:
         self._rebuild_display()
         self.refresh()
+        if self._focus_reporting and self._fd >= 0:
+            self._write(b"\x1b[O")
+
+    # --------------------------------------------------------------- mouse
+    def _mouse_enabled(self) -> bool:
+        return bool(self._mouse_modes & {1000, 1002, 1003})
+
+    def _encode_mouse(
+        self,
+        event: Any,
+        button: int,
+        *,
+        pressed: bool = True,
+        motion: bool = False,
+    ) -> bytes:
+        """Encode a Textual mouse event as xterm mouse reporting (SGR/urxvt/X10).
+
+        `button` is the terminal button code: 0 left, 1 middle, 2 right,
+        3 none (motion), 64/65/66/67 wheel up/down/left/right.
+        """
+        mods = 0
+        if getattr(event, "shift", False):
+            mods |= 4
+        if getattr(event, "meta", False):
+            mods |= 8
+        if getattr(event, "ctrl", False):
+            mods |= 16
+        try:
+            region = self.content_region
+            sx = getattr(event, "screen_x", None)
+            sy = getattr(event, "screen_y", None)
+            if sx is not None and sy is not None:
+                x, y = int(sx) - int(region.x), int(sy) - int(region.y)
+            else:
+                offset = event.get_content_offset_capture(self)
+                x, y = int(offset.x), int(offset.y)
+        except Exception:
+            x, y = int(getattr(event, "x", 0)), int(getattr(event, "y", 0))
+        col = max(1, min(self._screen.columns, x + 1))
+        row = max(1, min(self._screen.lines, y + 1))
+        code = button + mods + (32 if motion else 0)
+        if self._mouse_sgr:
+            suffix = "M" if pressed else "m"
+            return f"\x1b[<{code};{col};{row}{suffix}".encode()
+        if self._mouse_urxvt:
+            if not pressed:
+                code = 3 + mods + (32 if motion else 0)
+            return f"\x1b[{code + 32};{col};{row}M".encode()
+        if not pressed:
+            code = 3 + mods + (32 if motion else 0)
+        return b"\x1b[M" + bytes((min(255, code + 32), min(255, col + 32), min(255, row + 32)))
+
+    def _scroll(self, event: Any, button: int) -> None:
+        if self._fd < 0 or not self._mouse_enabled():
+            return
+        event.stop()
+        event.prevent_default()
+        self._focus()
+        self._write(self._encode_mouse(event, button, pressed=True))
+
+    def _focus(self) -> None:
+        try:
+            self.focus()
+        except Exception:
+            pass
+
+    async def on_mouse_scroll_up(self, event: Any) -> None:
+        self._scroll(event, 64)
+
+    async def on_mouse_scroll_down(self, event: Any) -> None:
+        self._scroll(event, 65)
+
+    async def on_mouse_scroll_left(self, event: Any) -> None:
+        self._scroll(event, 66)
+
+    async def on_mouse_scroll_right(self, event: Any) -> None:
+        self._scroll(event, 67)
+
+    async def on_mouse_down(self, event: Any) -> None:
+        self._focus()
+        if self._fd < 0 or not self._mouse_enabled():
+            return
+        button = int(getattr(event, "button", 0) or 0)
+        if button not in (1, 2, 3):
+            return
+        event.stop()
+        event.prevent_default()
+        self._drag_button = button - 1
+        self._drag_active = True
+        try:
+            self.capture_mouse()
+        except Exception:
+            pass
+        self._write(self._encode_mouse(event, self._drag_button, pressed=True))
+
+    async def on_mouse_up(self, event: Any) -> None:
+        if self._fd < 0 or not self._mouse_enabled():
+            return
+        event.stop()
+        event.prevent_default()
+        button = self._drag_button if self._drag_active else 0
+        if not self._drag_active:
+            raw = int(getattr(event, "button", 0) or 0)
+            if raw in (1, 2, 3):
+                button = raw - 1
+        self._drag_active = False
+        try:
+            self.release_mouse()
+        except Exception:
+            pass
+        self._write(self._encode_mouse(event, button, pressed=False))
+
+    async def on_mouse_move(self, event: Any) -> None:
+        if self._fd < 0 or not self._mouse_enabled():
+            return
+        if not self._drag_active and 1003 not in self._mouse_modes:
+            return
+        event.stop()
+        event.prevent_default()
+        button = self._drag_button if self._drag_active else 3
+        self._write(self._encode_mouse(event, button, pressed=True, motion=True))
+
+    async def on_click(self, event: Any) -> None:
+        if self._fd >= 0 and self._mouse_enabled():
+            event.stop()
+            event.prevent_default()
 
     async def on_resize(self, event: Resize) -> None:
         cols = max(20, int(event.size.width or self.size.width or 80))
@@ -465,7 +634,8 @@ class TerminalView(Widget, can_focus=True):
         # Modified navigation keys: xterm encodes modifiers as
         # CSI 1;<1+mask>A for arrows/home/end and CSI <n>;<1+mask>~ for
         # insert/delete/page keys (shift=1, alt=2, ctrl=4). Needed by pi's
-        # ctrl+shift+up/down prompt jumps and alt+up/down transcript scroll.
+        # ctrl+shift+up/down prompt jumps and alt+up/down line scrolling.
+        # Mouse wheel/drag reporting is handled in on_mouse_* below.
         parts = key.split("+")
         base = parts[-1].lower()
         mods = 0

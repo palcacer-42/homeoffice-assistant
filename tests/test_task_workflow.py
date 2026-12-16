@@ -65,6 +65,28 @@ class TaskWorkflowTest(unittest.TestCase):
         self.assertEqual(still["status"], "waiting")
         self.assertEqual(still["waiting_on"], "Anna")
 
+    def test_matching_is_whole_token_sender_only(self) -> None:
+        tid_anna = self.db.add_task("Esperar a Anna", "BTEB", "", "normal", "")
+        self.db.wait_task(tid_anna, waiting_on="Anna", until_date="")
+        # 'Annabelle' must not match the token 'Anna'.
+        res = self.db.reactivate_waiting_tasks_for_mail(
+            sender="Annabelle <annabelle@example.com>",
+            subject="Hola",
+            url="https://mail.google.com/mail/u/0/#all/m3",
+            received_at="2026-12-15",
+        )
+        self.assertEqual(res, [])
+        # A random sender mentioning Anna in the subject must not match either.
+        res = self.db.reactivate_waiting_tasks_for_mail(
+            sender="Newsletter <news@example.com>",
+            subject="Anna ha publicado algo",
+            url="https://mail.google.com/mail/u/0/#all/m4",
+            received_at="2026-12-15",
+        )
+        self.assertEqual(res, [])
+        still = next(t for t in self.db.list_tasks("waiting") if t["id"] == tid_anna)
+        self.assertEqual(still["waiting_on"], "Anna")
+
     def test_import_sidecar_reactivates_incoming_but_not_outbound(self) -> None:
         sidecar = self.root / "MAIL-2026-12-15.json"
         sidecar.write_text(

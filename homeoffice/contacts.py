@@ -640,4 +640,52 @@ def cmd_contacts(cfg: dict[str, Any], args: Any) -> int:
                 f"({r.get('sent_count', 0)}/{r.get('recv_count', 0)}, {r.get('first_year')}-{r.get('last_year')}){ov}"
             )
         return 0
+
+    if sub == "agenda":
+        from .gcontacts import get_agenda_status, stage_all_sources, sync_to_google
+
+        action = getattr(args, "agenda_action", "status") or "status"
+        if action == "stage":
+            res = stage_all_sources(cfg)
+            if as_json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                st = res["stats"]
+                print(
+                    f"[ok] Agenda staged: {st['staged_total']} contactos "
+                    f"(main={st['by_domain'].get('main', 0)}, bteb={st['by_domain'].get('bteb', 0)}, "
+                    f"merges={st['multi_source_merges']}, overlaps={st['firewall_overlap_count']})"
+                )
+                print(f"[ok] Reporte local (0600): {res['report_path']}")
+            return 0
+        if action == "dry-run":
+            try:
+                res = sync_to_google(dry_run=True, limit=getattr(args, "limit", None), domain_filter=getattr(args, "domain", "all"))
+            except PermissionError as exc:
+                print(f"ho contacts agenda dry-run: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        st = get_agenda_status()
+        if as_json:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        elif not st.get("staged"):
+            print(f"Sin staging todavía en {st['agenda_db']}. Ejecuta: ho contacts agenda stage")
+        else:
+            print(
+                f"Agenda Google Contacts: {st['staged_total']} preparados "
+                f"(main={st['by_domain'].get('main', 0)}, bteb={st['by_domain'].get('bteb', 0)}) · "
+                f"sincronizados={st['synced_total']} · grupos={st['groups_cached']}"
+            )
+        return 0
+
+    if sub == "probe":
+        from .directory_harvest import probe_directory_url, render_probe_text
+
+        res = probe_directory_url(args.url, timeout=getattr(args, "timeout", 20))
+        if as_json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(render_probe_text(res))
+        return 0 if res["verdict"] != "ERROR" else 1
     return 2

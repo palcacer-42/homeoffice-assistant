@@ -234,6 +234,10 @@ Screen {
     color: #5eead4;
 }
 
+.rail-tool.hidden-chip {
+    display: none;
+}
+
 /* Window 1: List */
 #win-list {
     width: 40%;
@@ -584,6 +588,43 @@ ModalScreen {
     max-height: 28;
 }
 
+/* Note editor: a real multi-line field with visible destination. */
+.modal-win.note-win {
+    width: 78;
+    max-width: 94%;
+    height: auto;
+    max-height: 80%;
+}
+
+#nm-dest {
+    color: #f5f7ff;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+#nm-subject {
+    color: #94e2d5;
+}
+
+ModalScreen TextArea {
+    background: #181825;
+    color: #f5f7ff;
+    border: solid #313244;
+    height: 8;
+    min-height: 6;
+    max-height: 14;
+    padding: 0 1;
+}
+
+ModalScreen TextArea:focus {
+    border: solid #5eead4;
+}
+
+ModalScreen TextArea > .text-area--cursor {
+    background: #5eead4;
+    color: #11111b;
+}
+
 .modal-scroll {
     height: 1fr;
     scrollbar-size: 1 1;
@@ -707,6 +748,23 @@ ModalScreen SelectOverlay {
 
 .classify-grid Button {
     margin-right: 1;
+}
+
+#ws-grid {
+    grid-size: 2;
+    grid-gutter: 0 1;
+    height: auto;
+    margin: 1 0;
+}
+
+#ws-grid Button {
+    width: 1fr;
+    margin-right: 0;
+}
+
+#ws-grid Button.-primary {
+    background: #0f766e;
+    color: #f0fdfa;
 }
 
 
